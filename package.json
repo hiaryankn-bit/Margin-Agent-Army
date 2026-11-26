@@ -1,0 +1,11 @@
+{
+  "name": "sentinel",
+  "version": "0.1.0",
+  "description": "Sentinel Command: an autonomous software-engineering organization that runs on your Mac, uses Claude Code as its workforce, and coordinates with the Agent Council.",
+  "type": "module",
+  "bin": { "sentinel": "bin/sentinel.js" },
+  "engines": { "node": ">=20" },
+  "scripts": { "start": "node bin/sentinel.js start", "test": "node test/run.js" },
+  "license": "UNLICENSED",
+  "private": true
+}
