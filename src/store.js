@@ -30,7 +30,7 @@ export class Store {
   touch(n) { this.dirty.add(n); clearTimeout(this.timer); this.timer = setTimeout(() => this.flush(), 120); this.emit({ type: 'change', collection: n }); }
   flush() { for (const n of this.dirty) { const f = this.#file(n); const tmp = f + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(this.c[n], null, 1)); fs.renameSync(tmp, f); } this.dirty.clear(); }
   // shared files can be changed by the other organization: re-read before using them
-  reloadShared(n) { this.c[n] = this.#read(this.#file(n), []); return this.c[n]; }
+  reloadShared(n) { if (this.dirty.size) this.flush(); this.c[n] = this.#read(this.#file(n), []); return this.c[n]; }
   nextId(prefix) { const m = this.c.meta; m.seq = m.seq || {}; m.seq[prefix] = (m.seq[prefix] || 0) + 1; this.touch('meta'); return `${prefix}-${String(m.seq[prefix]).padStart(4, '0')}`; }
   find(n, id) { return this.c[n].find(x => x.id === id); }
   insert(n, rec) { this.c[n].push(rec); this.touch(n); return rec; }

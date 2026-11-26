@@ -12,8 +12,9 @@ if (process.env.MOCK_DOWN) { process.stdout.write(JSON.stringify({ type: 'result
 const proj = (prompt.match(/- ([a-z0-9-]+): /) || [])[1] || 'demo';
 if (prompt.startsWith('/agentic-council:council')) { const slug = 'mock-' + Date.now(); const d = path.join(cwd, '.claude', 'council', 'sessions', slug); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'synthesis.md'), '# Synthesis\nUse a single source of truth for arithmetic helpers. Sentinel should implement and add tests.'); process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result: 'Council verdict: consolidate the helpers; add regression tests. See synthesis.md.', total_cost_usd: 0.05 }) + '\n'); process.exit(0); }
 if (prompt.includes('gives this order')) {
-  if (/performance report/i.test(prompt)) out({ intent: 'report', reply: 'Here is the performance report.', directives: [] });
-  if (/consult the council|ask the council/i.test(prompt.split('SITUATION')[0])) out({ intent: 'council', reply: 'Asking the Agent Council.', directives: [{ project: proj }], councilTopic: 'How should arithmetic helpers be structured?' });
+  const said = (prompt.match(/"""([\s\S]*?)"""/) || [])[1] || '';
+  if (/performance report/i.test(said)) out({ intent: 'report', reply: 'Here is the performance report.', directives: [] });
+  if (/consult the council|ask the council/i.test(said)) out({ intent: 'council', reply: 'Asking the Agent Council.', directives: [{ project: proj }], councilTopic: 'How should arithmetic helpers be structured?' });
   out({ intent: 'directive', reply: 'Understood. Engineering will fix the arithmetic bug.', directives: [{ objective: 'Fix the add() function so it returns the sum', project: proj, department: 'swe', kind: 'code', priority: 'P1', risk: 'low', rationale: 'Tests fail' }] });
 }
 if (prompt.startsWith('DIRECTIVE from the Supreme Commander')) out({ missions: [{ objective: 'Fix add() so it returns a + b', description: 'add subtracts instead of adding.', department: 'swe', kind: 'code', acceptance: ['add(2,3) returns 5', 'npm test passes'], priority: 'P1', risk: 'low' }], notes: 'One mission is enough.' });
