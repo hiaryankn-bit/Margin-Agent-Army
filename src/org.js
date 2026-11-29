@@ -7,15 +7,26 @@ export const RANK_TITLE = { SUPREME: 'Supreme Commander', CHIEF: 'Chief of Staff
 export const rankLevel = r => RANKS.indexOf(r);
 
 // Claude Code tool permissions. Runs use --permission-mode dontAsk, so anything not listed is refused.
+// No profile gets a general interpreter (node, npx, python3, npm run, pytest): any of those runs arbitrary
+// code outside the tool sandbox. Write profiles get exactly one shell command, the project's registered
+// test command, added per run by the engine (testCommand: true). Read-only git subcommands that accept
+// --output (diff, log, show) can write files, so they are not granted either; Read/Grep cover inspection.
 export const PROFILES = {
   command: { tools: ['Read', 'Glob', 'Grep'], write: false, desc: 'Reads code and documents; decides; cannot change anything' },
-  intel: { tools: ['Read', 'Glob', 'Grep', 'Bash(git log:*)', 'Bash(git diff:*)', 'Bash(git status:*)', 'Bash(git show:*)', 'Bash(wc:*)'], write: false, desc: 'Inspects code and history; read-only' },
+  intel: { tools: ['Read', 'Glob', 'Grep', 'Bash(git status)', 'Bash(wc:*)'], write: false, desc: 'Inspects code and history; read-only' },
   research: { tools: ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch'], write: false, desc: 'Reads code and the web; read-only' },
-  engineer: { tools: ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'MultiEdit', 'TodoWrite', 'Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(npx:*)', 'Bash(node:*)', 'Bash(python3:*)', 'Bash(pytest:*)', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(ls:*)'], write: true, desc: 'Edits files and runs tests inside its own isolated worktree' },
-  tester: { tools: ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(npx:*)', 'Bash(node:*)', 'Bash(python3:*)', 'Bash(pytest:*)', 'Bash(git diff:*)'], write: true, desc: 'Writes tests and runs them inside its own worktree' },
+  engineer: { tools: ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'MultiEdit', 'TodoWrite', 'Bash(git status)', 'Bash(ls:*)'], write: true, testCommand: true, desc: 'Edits files inside its own isolated worktree and runs the project\'s registered test command there' },
+  tester: { tools: ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash(git status)'], write: true, testCommand: true, desc: 'Writes tests inside its own worktree and runs the project\'s registered test command there' },
 };
 // Never allowed for any agent. Merges, pushes and deletions go through the approval queue instead.
-export const FORBIDDEN = ['Bash(git push:*)', 'Bash(git merge:*)', 'Bash(git reset:*)', 'Bash(git checkout:*)', 'Bash(git branch -D:*)', 'Bash(git worktree:*)', 'Bash(rm -rf:*)', 'Bash(sudo:*)', 'Bash(curl:*)', 'Bash(wget:*)', 'Bash(npm publish:*)', 'Bash(ssh:*)', 'Bash(scp:*)'];
+export const FORBIDDEN = ['Bash(git push:*)', 'Bash(git merge:*)', 'Bash(git reset:*)', 'Bash(git checkout:*)', 'Bash(git branch -D:*)', 'Bash(git worktree:*)', 'Bash(git diff --output:*)', 'Bash(git log --output:*)', 'Bash(git show --output:*)', 'Bash(rm -rf:*)', 'Bash(sudo:*)', 'Bash(curl:*)', 'Bash(wget:*)', 'Bash(npm publish:*)', 'Bash(ssh:*)', 'Bash(scp:*)', 'Edit(.claude/**)', 'Write(.claude/**)', 'MultiEdit(.claude/**)', 'Edit(.git/**)', 'Write(.git/**)'];
+// General interpreters are denied too (in case a user-level setting allows them), except the one the
+// registered test command itself starts with: a deny would override the exact allow for that command.
+export const INTERPRETERS = ['node', 'npx', 'python3', 'python', 'pytest', 'sh', 'bash', 'zsh', 'eval', 'deno', 'bun', 'ruby', 'perl'];
+export function denyRules(testCmd = '') { const first = String(testCmd).trim().split(/\s+/)[0]; return [...FORBIDDEN, ...INTERPRETERS.filter(i => i !== first).map(i => `Bash(${i}:*)`)]; }
+// A registered test command is granted verbatim and only if it is a plain command line: no shell
+// operators that could chain a second command onto the allowed one.
+export function testCommandRule(cmd) { const c = String(cmd || '').trim(); return c && c.length <= 200 && !/[;&|`$<>\n\\(){}]/.test(c) ? `Bash(${c})` : null; }
 
 export const DEPARTMENTS = [
   ['intel', 'Intelligence and Reconnaissance', 'COL-INT', 'Find bugs, debt, weaknesses and opportunities before they cost anything.'],

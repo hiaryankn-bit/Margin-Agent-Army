@@ -1,6 +1,6 @@
 // Persistent state. Each collection is a JSON file written atomically (temp file + rename),
 // so a crash never leaves a half-written file. The audit log is append-only JSONL with a
-// hash chain, so tampering or truncation is detectable.
+// hash chain plus a head file, so tampering or truncation is detectable.
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -12,37 +12,134 @@ export const SHARED = process.env.ECOSYSTEM_HOME || path.join(os.homedir(), '.ag
 
 const COLLECTIONS = ['personnel', 'departments', 'missions', 'messages', 'memory', 'proposals', 'reports', 'approvals', 'runs', 'config', 'meta'];
 const SHARED_COLLECTIONS = ['projects', 'requests', 'claims', 'intel'];
+// What Sentinel may write in each shared file. Everything else on disk belongs to the other organization
+// (or is written by the liaison under its own lock) and is always taken from disk, never overwritten.
+const OWN = { claims: r => r && r.org === 'sentinel', intel: r => r && r.org === 'sentinel', projects: () => true, requests: () => false };
+const LOCK_STALE_MS = 30e3, LOCK_WAIT_MS = 10e3;
+const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+// The ecosystem's lock protocol (see skills/council-envoy): `mkdir <file>.lock` succeeds for exactly one writer.
+export function withLock(file, fn) {
+  const lock = file + '.lock'; const t0 = Date.now();
+  for (;;) {
+    try { fs.mkdirSync(lock); break; } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      try { if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) { const gone = `${lock}.stale-${process.pid}-${crypto.randomBytes(3).toString('hex')}`; fs.renameSync(lock, gone); fs.rmdirSync(gone); continue; } } catch { continue; }
+      if (Date.now() - t0 > LOCK_WAIT_MS) throw new Error(`${path.basename(file)} is locked by another writer`);
+      pause(5 + Math.random() * 20);
+    }
+  }
+  try { return fn(); } finally { try { fs.rmdirSync(lock); } catch { } }
+}
+// {ok, value}: a missing or empty file is ok (empty); a file that doesn't parse is NOT ok and must never be overwritten
+function readShared(f) { let t; try { t = fs.readFileSync(f, 'utf8'); } catch (e) { return { ok: e.code === 'ENOENT', value: [] }; } if (!t.trim()) return { ok: true, value: [] }; try { const v = JSON.parse(t); return Array.isArray(v) ? { ok: true, value: v } : { ok: false, value: [] }; } catch { return { ok: false, value: [] }; } }
+const key = r => r && typeof r === 'object' ? (r.id != null ? 'id:' + r.id : `k:${r.org}|${r.mission}|${r.project}`) : null;
+const hashOf = e => crypto.createHash('sha256').update(JSON.stringify(e)).digest('hex').slice(0, 24);
+
+function writeAtomic(f, v) { const tmp = `${f}.${process.pid}-${crypto.randomBytes(4).toString('hex')}.tmp`; try { fs.writeFileSync(tmp, JSON.stringify(v, null, 1), { mode: 0o600 }); fs.renameSync(tmp, f); } catch (e) { try { fs.unlinkSync(tmp); } catch { } throw e; } }
 
 export class Store {
   constructor(home = HOME, shared = SHARED) {
     this.home = home; this.shared = shared;
     this.dataDir = path.join(home, 'data');
-    for (const d of [this.dataDir, path.join(home, 'workspaces'), path.join(home, 'logs'), shared, path.join(shared, 'inbox'), path.join(shared, 'intel')]) fs.mkdirSync(d, { recursive: true });
-    this.c = {}; this.dirty = new Set(); this.timer = null; this.listeners = new Set();
+    for (const d of [home, this.dataDir, path.join(home, 'workspaces'), path.join(home, 'logs')]) { fs.mkdirSync(d, { recursive: true, mode: 0o700 }); try { fs.chmodSync(d, 0o700); } catch { } }
+    for (const d of [shared, path.join(shared, 'inbox'), path.join(shared, 'intel')]) fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+    this.c = {}; this.dirty = new Set(); this.timer = null; this.listeners = new Set(); this.snap = {}; this.retryMs = 0;
     for (const n of COLLECTIONS) this.c[n] = this.#read(path.join(this.dataDir, n + '.json'), n === 'config' || n === 'meta' ? {} : []);
-    for (const n of SHARED_COLLECTIONS) this.c[n] = this.#read(path.join(shared, n + '.json'), []);
-    this.auditFile = path.join(home, 'logs', 'audit.jsonl');
-    this.lastHash = this.#lastAuditHash();
+    for (const n of SHARED_COLLECTIONS) { const r = readShared(this.#file(n)); if (!r.ok) this.#quarantine(this.#file(n)); this.c[n] = r.value; this.#snapshot(n); }
+    this.auditFile = path.join(home, 'logs', 'audit.jsonl'); this.headFile = path.join(home, 'logs', 'audit.head');
+    const torn = this.#repairTornTail(); const last = this.#lastAudit(); this.lastHash = last.hash; this.auditN = last.n;
+    this.#reconcileSeq();
+    if (torn) this.audit('system', 'audit.recovered', { tornBytes: torn });
   }
+  // a crash mid-append leaves a partial last line that never became an entry: set it aside, keep the chain
+  #repairTornTail() { try { const t = fs.readFileSync(this.auditFile, 'utf8'); if (!t || t.endsWith('\n')) return 0; const i = t.lastIndexOf('\n') + 1; fs.writeFileSync(this.auditFile + '.torn-' + Date.now(), t.slice(i)); fs.truncateSync(this.auditFile, Buffer.byteLength(t.slice(0, i))); return t.length - i; } catch { return 0; } }
+  #quarantine(f) { try { fs.copyFileSync(f, f + '.corrupt-' + Date.now()); } catch { } this.emit({ type: 'error', file: f, error: 'unreadable shared file; Sentinel will not write it until it parses again' }); }
+  #snapshot(n) { this.snap[n] = { arr: this.c[n], recs: new Map(this.c[n].map(r => [key(r), JSON.stringify(r)])) }; }
   #read(f, def) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { if (fs.existsSync(f)) { fs.copyFileSync(f, f + '.corrupt-' + Date.now()); } return structuredClone(def); } }
   #file(n) { return SHARED_COLLECTIONS.includes(n) ? path.join(this.shared, n + '.json') : path.join(this.dataDir, n + '.json'); }
+  // ids must never be reused, even if meta.json was lost or lagged behind the other files in a crash
+  #reconcileSeq() { const m = this.c.meta; m.seq = m.seq || {}; for (const n of COLLECTIONS) if (Array.isArray(this.c[n])) for (const r of this.c[n]) { const x = /^([A-Z]+)-(\d+)$/.exec(r && r.id || ''); if (x && +x[2] > (m.seq[x[1]] || 0)) m.seq[x[1]] = +x[2]; } }
   get(n) { return this.c[n]; }
-  touch(n) { this.dirty.add(n); clearTimeout(this.timer); this.timer = setTimeout(() => this.flush(), 120); this.emit({ type: 'change', collection: n }); }
-  flush() { for (const n of this.dirty) { const f = this.#file(n); const tmp = f + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(this.c[n], null, 1)); fs.renameSync(tmp, f); } this.dirty.clear(); }
-  // shared files can be changed by the other organization: re-read before using them
-  reloadShared(n) { if (this.dirty.size) this.flush(); this.c[n] = this.#read(this.#file(n), []); return this.c[n]; }
+  // debounced, but never starved: a steady stream of touches still flushes within 120 ms of the first
+  touch(n) { this.dirty.add(n); if (!this.timer) this.timer = setTimeout(() => { this.timer = null; this.flush(); }, 120); this.emit({ type: 'change', collection: n }); }
+  flush() {
+    clearTimeout(this.timer); this.timer = null; let failed = false;
+    for (const n of [...this.dirty]) {
+      const f = this.#file(n);
+      try { if (SHARED_COLLECTIONS.includes(n)) this.#flushShared(n, f); else writeAtomic(f, this.c[n]); this.dirty.delete(n); }
+      catch (e) { failed = true; this.emit({ type: 'error', collection: n, error: e.message }); }
+    }
+    // a shared file that was locked or unreadable is retried with backoff (never overwritten blindly)
+    if (failed) { this.retryMs = Math.min(30e3, (this.retryMs || 500) * 2); if (!this.timer) this.timer = setTimeout(() => { this.timer = null; this.flush(); }, this.retryMs); if (this.timer.unref) this.timer.unref(); } else this.retryMs = 0;
+  }
+  // Locked read-merge-write. claims/intel: Sentinel's own records come from memory, everyone else's from disk.
+  // projects (anyone may write): only records Sentinel changed, added or removed since it last read are applied.
+  #flushShared(n, f) {
+    if (n === 'requests') return; // the liaison owns requests.json and writes it under the lock itself
+    withLock(f, () => {
+      const disk = readShared(f); if (!disk.ok) throw new Error(`${path.basename(f)} doesn't parse; not overwriting it`);
+      const mem = this.c[n]; let out;
+      if (n === 'projects') {
+        const snap = this.snap[n] && this.snap[n].arr === mem ? this.snap[n].recs : new Map(); const memKeys = new Set(mem.map(key));
+        const edits = new Map(mem.filter(r => snap.get(key(r)) !== JSON.stringify(r)).map(r => [key(r), r]));
+        out = disk.value.filter(r => !(snap.has(key(r)) && !memKeys.has(key(r)))).map(r => { const e = edits.get(key(r)); if (e) edits.delete(key(r)); return e || r; });
+        out.push(...edits.values());
+      } else out = [...disk.value.filter(r => !OWN[n](r)), ...mem.filter(r => OWN[n](r))];
+      writeAtomic(f, out);
+      // keep object identity (as reloadShared does): a record held across an await must stay the live copy
+      const byKey = new Map(mem.map(r => [key(r), r]));
+      const live = out.map(r => { const old = byKey.get(key(r)); if (!old || old === r) return r; for (const k of Object.keys(old)) if (!(k in r)) delete old[k]; return Object.assign(old, r); });
+      mem.length = 0; mem.push(...live); this.#snapshot(n);
+    });
+  }
+  // The locked API for shared files: under `<file>.lock` (the envoy's mkdir lock, 30 s stale), re-read the
+  // file, let fn change the array in place, write it atomically, then refresh this.c[name] (same objects).
+  // A file that doesn't parse is never written: the call throws instead. Returns fn's return value.
+  mutateShared(name, fn) {
+    if (!SHARED_COLLECTIONS.includes(name)) throw new Error(`${name} is not a shared collection`);
+    if (this.dirty.has(name)) { this.flush(); if (this.dirty.has(name)) throw new Error(`${name}.json could not be saved; not changing it now`); }
+    const f = this.#file(name); let out;
+    withLock(f, () => { const r = readShared(f); if (!r.ok) throw new Error(`${path.basename(f)} doesn't parse; not overwriting it`); const arr = r.value; out = fn(arr); writeAtomic(f, arr); });
+    this.reloadShared(name); return out;
+  }
+  // Shared files can be changed by the other organization: re-read before using them. Records keep
+  // their object identity (matched by id), so code holding a record across an await still writes
+  // to the live copy instead of an orphan that is never saved.
+  reloadShared(n) {
+    if (this.dirty.size) this.flush();
+    const r = readShared(this.#file(n)); if (!r.ok) { this.#quarantine(this.#file(n)); return this.c[n]; } // keep what we had
+    const fresh = r.value; const cur = this.c[n] || []; const byKey = new Map(cur.map(r => [key(r), r]));
+    const merged = fresh.map(r => { const old = byKey.get(key(r)); if (!old || old === r) return r; for (const k of Object.keys(old)) if (!(k in r)) delete old[k]; return Object.assign(old, r); });
+    cur.length = 0; cur.push(...merged); this.c[n] = cur; this.#snapshot(n); return cur;
+  }
   nextId(prefix) { const m = this.c.meta; m.seq = m.seq || {}; m.seq[prefix] = (m.seq[prefix] || 0) + 1; this.touch('meta'); return `${prefix}-${String(m.seq[prefix]).padStart(4, '0')}`; }
   find(n, id) { return this.c[n].find(x => x.id === id); }
   insert(n, rec) { this.c[n].push(rec); this.touch(n); return rec; }
   update(n, id, patch) { const r = this.find(n, id); if (!r) return null; Object.assign(r, patch, { updatedAt: Date.now() }); this.touch(n); return r; }
-  #lastAuditHash() { try { const lines = fs.readFileSync(this.auditFile, 'utf8').trim().split('\n'); return JSON.parse(lines[lines.length - 1]).hash; } catch { return 'genesis'; } }
+  // last intact entry (a crash can leave a torn last line; the chain continues from the last good one)
+  #lastAudit() { let lines = []; try { lines = fs.readFileSync(this.auditFile, 'utf8').split('\n').filter(Boolean); } catch { } for (let i = lines.length - 1; i >= 0; i--) { try { const e = JSON.parse(lines[i]); if (e.hash) return { hash: e.hash, n: i + 1 }; } catch { } } return { hash: 'genesis', n: 0 }; }
   audit(actor, action, detail = {}) {
     const e = { at: new Date().toISOString(), actor, action, detail, prev: this.lastHash };
-    e.hash = crypto.createHash('sha256').update(JSON.stringify(e)).digest('hex').slice(0, 24);
-    fs.appendFileSync(this.auditFile, JSON.stringify(e) + '\n'); this.lastHash = e.hash; this.emit({ type: 'audit', entry: e }); return e;
+    e.hash = hashOf(e);
+    fs.appendFileSync(this.auditFile, JSON.stringify(e) + '\n', { mode: 0o600 }); this.lastHash = e.hash; this.auditN++;
+    try { writeAtomic(this.headFile, { hash: e.hash, n: this.auditN }); } catch { }
+    this.emit({ type: 'audit', entry: e }); return e;
   }
-  readAudit(limit = 300) { try { return fs.readFileSync(this.auditFile, 'utf8').trim().split('\n').slice(-limit).map(l => JSON.parse(l)).reverse(); } catch { return []; } }
-  verifyAudit() { let prev = 'genesis', n = 0; try { for (const l of fs.readFileSync(this.auditFile, 'utf8').trim().split('\n')) { const e = JSON.parse(l); const { hash, ...rest } = e; if (rest.prev !== prev) return { ok: false, at: n }; const h = crypto.createHash('sha256').update(JSON.stringify(rest)).digest('hex').slice(0, 24); if (h !== hash) return { ok: false, at: n }; prev = hash; n++; } } catch { } return { ok: true, entries: n }; }
+  readAudit(limit = 300) { try { return fs.readFileSync(this.auditFile, 'utf8').split('\n').filter(Boolean).slice(-limit).flatMap(l => { try { return [JSON.parse(l)]; } catch { return []; } }).reverse(); } catch { return []; } }
+  // Every line must parse and chain to the previous one; the head file catches truncation of the tail.
+  verifyAudit() {
+    let text = ''; try { text = fs.readFileSync(this.auditFile, 'utf8'); } catch { }
+    let head = null; try { head = JSON.parse(fs.readFileSync(this.headFile, 'utf8')); } catch { }
+    let prev = 'genesis', n = 0, atHead = null;
+    for (const l of text.split('\n').filter(Boolean)) {
+      let e; try { e = JSON.parse(l); } catch { return { ok: false, at: n, reason: 'unreadable entry' }; }
+      const { hash, ...rest } = e; if (rest.prev !== prev) return { ok: false, at: n, reason: 'broken chain' };
+      if (hashOf(rest) !== hash) return { ok: false, at: n, reason: 'entry altered' }; prev = hash; n++;
+      if (head && n === head.n) atHead = hash;
+    }
+    if (head && head.n > 0 && atHead !== head.hash) return { ok: false, at: n, reason: 'log truncated or rewritten' };
+    return { ok: true, entries: n };
+  }
   on(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
   emit(ev) { for (const fn of this.listeners) { try { fn(ev); } catch { } } }
 }

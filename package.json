@@ -5,7 +5,7 @@
   "type": "module",
   "bin": { "sentinel": "bin/sentinel.js" },
   "engines": { "node": ">=20" },
-  "scripts": { "start": "node bin/sentinel.js start", "test": "node test/run.js" },
+  "scripts": { "start": "node bin/sentinel.js start", "test": "node test/run.js && node test/unit.js && node test/pipeline.js", "test:unit": "node test/unit.js", "test:pipeline": "node test/pipeline.js" },
   "license": "UNLICENSED",
   "private": true
 }

@@ -7,10 +7,11 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-test-'));
-process.env.SENTINEL_HOME = path.join(tmp, 'home'); process.env.ECOSYSTEM_HOME = path.join(tmp, 'eco'); process.env.SENTINEL_CLAUDE_BIN = path.join(here, 'mock-claude.js'); process.env.MOCK_LOG = path.join(tmp, 'calls.jsonl'); process.env.MOCK_STATE = tmp;
+process.env.SENTINEL_HOME = path.join(tmp, 'home'); process.env.ECOSYSTEM_HOME = path.join(tmp, 'eco'); process.env.SENTINEL_CLAUDE_BIN = path.join(here, 'mock-claude.js'); process.env.MOCK_LOG = path.join(tmp, 'calls.jsonl'); process.env.MOCK_STATE = tmp; process.env.SENTINEL_AGENT_ENV = 'MOCK_*';
 const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8' }).trim();
 function repo(name) { const d = path.join(tmp, name); fs.mkdirSync(d); fs.writeFileSync(path.join(d, 'math.js'), 'export function add(a, b) {\n  return a - b;\n}\n'); fs.writeFileSync(path.join(d, 'test.js'), "import { add } from './math.js';\nif (add(2, 3) !== 5) { console.error('add(2,3) should be 5, got ' + add(2, 3)); process.exit(1); }\nconsole.log('ok');\n"); fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node test.js' } })); g(d, 'init', '-q', '-b', 'main'); g(d, '-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '.'); g(d, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init'); return d; }
 const { boot } = await import('../src/app.js');
+const { signMessage } = await import('../src/liaison.js');
 const port = 7600 + Math.floor(Math.random() * 300);
 const o = boot({ port, schedule: false });
 const T = o.hq.token; let fails = 0, passes = 0;
@@ -87,11 +88,13 @@ try {
   const ans = await until(() => o.liaison.requests().find(x => x.id === req.id && x.status === 'answered'));
   ok('council request answered through a real council session folder', ans && ans.response.session && fs.existsSync(path.join(ans.response.session, 'synthesis.md')));
   ok('council session records left untouched', ans && fs.readFileSync(path.join(ans.response.session, 'synthesis.md'), 'utf8').startsWith('# Synthesis'));
-  fs.writeFileSync(path.join(process.env.ECOSYSTEM_HOME, 'inbox', `${Date.now()}-council.json`), JSON.stringify({ type: 'finding', title: 'add() returns the wrong result in demo2', body: 'Skeptic found math.js returns a - b', project: 'demo2', priority: 'P2', author: 'Steward' }));
+  // the envoy signs every inbox message (HMAC with envoy.key) and writes the .sig before the message
+  { const raw = JSON.stringify({ type: 'finding', title: 'add() returns the wrong result in demo2', body: 'Skeptic found math.js returns a - b', project: 'demo2', priority: 'P2', author: 'Steward' }); const key = fs.readFileSync(path.join(process.env.ECOSYSTEM_HOME, 'envoy.key'), 'utf8').trim(); const f = path.join(process.env.ECOSYSTEM_HOME, 'inbox', `${Date.now()}-council.json`); fs.writeFileSync(f + '.sig', signMessage(key, raw)); fs.writeFileSync(f, raw); }
   await o.liaison.pollInbox(); const inbound = o.liaison.requests().find(x => x.from === 'council');
   ok('council finding evaluated and accepted as a joint mission', inbound && inbound.status === 'accepted' && inbound.joint && inbound.responsibilities, JSON.stringify(inbound));
   // council claims block conflicting work
-  const cl = o.store.reloadShared('claims'); cl.push({ org: 'council', project: 'demo', mission: 'council-x', objective: 'Council edits math.js', files: ['math.js'] }); o.store.touch('claims'); o.store.flush();
+  // the council writes its own claim straight into claims.json (Sentinel's store never writes council entries)
+  const claimsFile = path.join(process.env.ECOSYSTEM_HOME, 'claims.json'); const onDisk = JSON.parse(fs.existsSync(claimsFile) ? fs.readFileSync(claimsFile, 'utf8') || '[]' : '[]'); onDisk.push({ org: 'council', project: 'demo', mission: 'council-x', objective: 'Council edits math.js', files: ['math.js'] }); fs.writeFileSync(claimsFile, JSON.stringify(onDisk)); o.store.reloadShared('claims');
   const m5 = o.cmd.createMission({ objective: 'Tidy math helpers in demo', project: 'demo', department: 'swe', kind: 'code', acceptance: ['tidy'] }); o.cmd.kick();
   await until(() => mission(m5.id).waiting === 'conflict'); ok('waits instead of colliding with council work', mission(m5.id).waiting === 'conflict');
   const cl2 = o.store.reloadShared('claims').filter(c => c.org !== 'council'); fs.writeFileSync(path.join(process.env.ECOSYSTEM_HOME, 'claims.json'), JSON.stringify(cl2)); o.store.reloadShared('claims'); o.scheduler.unwait(); o.cmd.kick();

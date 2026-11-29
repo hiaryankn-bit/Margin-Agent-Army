@@ -2,21 +2,39 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0d11">
+<meta name="referrer" content="no-referrer">
 <title>Sentinel HQ</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3Z' fill='%230b0d11' stroke='%23f0a63a' stroke-width='2'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+<a class="skip" href="#main">Skip to content</a>
 <div class="shell">
-  <aside class="nav" id="nav">
-    <div class="brand"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3Z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 12l3 3 5-6" fill="none" stroke="currentColor" stroke-width="1.6"/></svg><div><b>Sentinel</b><small>Command HQ</small></div></div>
-    <nav id="navlinks"></nav>
+  <header class="topbar" id="topbar">
+    <a class="brand" href="#hq" aria-label="Sentinel HQ, Headquarters">
+      <svg class="brand-mark" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3Z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8.5 9.5 12 12l3.5-2.5M8.5 13.5 12 16l3.5-2.5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+      <span class="brand-text"><b>Sentinel</b><small>Command HQ</small></span>
+    </a>
+    <div class="topbar-status" id="topstatus"></div>
+    <button class="btn icon menu-btn" type="button" data-act="menu" aria-label="Open navigation" aria-haspopup="dialog" aria-controls="navsheet">
+      <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg>
+    </button>
+  </header>
+  <aside class="nav" id="nav" aria-label="Sections">
+    <nav id="navlinks" aria-label="Main"></nav>
     <div class="navfoot" id="navfoot"></div>
   </aside>
-  <main id="main" tabindex="-1"></main>
+  <main id="main" tabindex="-1" aria-live="off"></main>
+  <nav class="tabbar" id="tabbar" aria-label="Quick sections"></nav>
 </div>
-<div class="drawer" id="drawer" aria-hidden="true"><div class="drawer-bg" data-act="close"></div><div class="drawer-box" role="dialog" aria-modal="true" id="drawerBox"></div></div>
-<div id="toasts" aria-live="polite"></div>
+<dialog class="drawer" id="drawer" aria-labelledby="drawerTitle"><div class="drawer-box" id="drawerBox"></div></dialog>
+<dialog class="modal" id="modal" aria-labelledby="modalTitle"><form method="dialog" class="modal-box" id="modalBox"></form></dialog>
+<dialog class="sheet" id="navsheet" aria-label="Navigation"><div class="sheet-box" id="sheetBox"></div></dialog>
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+<div class="sr-only" id="alerts" role="alert" aria-live="assertive"></div>
 <script src="/app.js" type="module"></script>
 </body>
 </html>
