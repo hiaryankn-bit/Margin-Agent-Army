@@ -6,6 +6,7 @@ Repos: Sentinel is this repo (hiaryankn-bit/Margin-Agent-Army). Margin is hiarya
 
 ## To do
 
+- [ ] Sentinel (security, do first): the registered test command runs code the engineer agents wrote, as Aryan's user, with network access. That code could read ~/.sentinel/token and approve its own merge through HQ. On macOS, run test commands (and Council runs) under `sandbox-exec` with a profile that denies network (including localhost) and reads of ~/.sentinel, ~/.agent-ecosystem/envoy.key, ~/.ssh and ~/.aws, and allows writes only inside the worktree and temp dirs. Fall back to running unsandboxed with a clear warning in `sentinel doctor` on other systems. Also make approval POSTs require a per-browser-session secret held only in HQ's memory, not derivable from the token file. Add tests.
 - [ ] Sentinel: refresh README.md, docs/ARCHITECTURE.md and docs/OPERATIONS.md so they describe the current code (permission profiles, verification, merges, locked shared files, signed inbox, HQ security, new routes, test suites). Remove the "Docs update pending" banner. Rewrite Known gaps to list only what is still true.
 - [ ] Margin: degrees mode in the workspace. d/dx sin x should be (π/180)·cos x when degrees are on (and likewise for cos and tan). Add tests.
 - [ ] Sentinel: CLI commands for settings, cancel, retry, rollback and viewing/verifying the audit log (today these are HQ only).

@@ -19,7 +19,9 @@ export const PROFILES = {
   tester: { tools: ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash(git status)'], write: true, testCommand: true, desc: 'Writes tests inside its own worktree and runs the project\'s registered test command there' },
 };
 // Never allowed for any agent. Merges, pushes and deletions go through the approval queue instead.
-export const FORBIDDEN = ['Bash(git push:*)', 'Bash(git merge:*)', 'Bash(git reset:*)', 'Bash(git checkout:*)', 'Bash(git branch -D:*)', 'Bash(git worktree:*)', 'Bash(git diff --output:*)', 'Bash(git log --output:*)', 'Bash(git show --output:*)', 'Bash(rm -rf:*)', 'Bash(sudo:*)', 'Bash(curl:*)', 'Bash(wget:*)', 'Bash(npm publish:*)', 'Bash(ssh:*)', 'Bash(scp:*)', 'Edit(.claude/**)', 'Write(.claude/**)', 'MultiEdit(.claude/**)', 'Edit(.git/**)', 'Write(.git/**)'];
+// Secrets agents must never read, whatever their profile: Sentinel's token, the envoy key, SSH/cloud credentials and .env files
+export const SECRET_READS = ['~/.sentinel/**', '~/.agent-ecosystem/envoy.key', '~/.ssh/**', '~/.aws/**', '~/.gnupg/**', '~/.config/gh/**', '~/.netrc', '~/.npmrc', '**/.env', '**/.env.*', '~/Library/Keychains/**'].flatMap(p => [`Read(${p})`, `Edit(${p})`, `Write(${p})`]);
+export const FORBIDDEN = [...SECRET_READS, 'Bash(git push:*)', 'Bash(git merge:*)', 'Bash(git reset:*)', 'Bash(git checkout:*)', 'Bash(git branch -D:*)', 'Bash(git worktree:*)', 'Bash(git diff --output:*)', 'Bash(git log --output:*)', 'Bash(git show --output:*)', 'Bash(rm -rf:*)', 'Bash(sudo:*)', 'Bash(curl:*)', 'Bash(wget:*)', 'Bash(npm publish:*)', 'Bash(ssh:*)', 'Bash(scp:*)', 'Edit(.claude/**)', 'Write(.claude/**)', 'MultiEdit(.claude/**)', 'Edit(.git/**)', 'Write(.git/**)'];
 // General interpreters are denied too (in case a user-level setting allows them), except the one the
 // registered test command itself starts with: a deny would override the exact allow for that command.
 export const INTERPRETERS = ['node', 'npx', 'python3', 'python', 'pytest', 'sh', 'bash', 'zsh', 'eval', 'deno', 'bun', 'ruby', 'perl'];
