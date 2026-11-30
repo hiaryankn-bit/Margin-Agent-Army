@@ -10,12 +10,15 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-test-'));
 process.env.SENTINEL_HOME = path.join(tmp, 'home'); process.env.ECOSYSTEM_HOME = path.join(tmp, 'eco'); process.env.SENTINEL_CLAUDE_BIN = path.join(here, 'mock-claude.js'); process.env.MOCK_LOG = path.join(tmp, 'calls.jsonl'); process.env.MOCK_STATE = tmp; process.env.SENTINEL_AGENT_ENV = 'MOCK_*';
 const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8' }).trim();
 function repo(name) { const d = path.join(tmp, name); fs.mkdirSync(d); fs.writeFileSync(path.join(d, 'math.js'), 'export function add(a, b) {\n  return a - b;\n}\n'); fs.writeFileSync(path.join(d, 'test.js'), "import { add } from './math.js';\nif (add(2, 3) !== 5) { console.error('add(2,3) should be 5, got ' + add(2, 3)); process.exit(1); }\nconsole.log('ok');\n"); fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node test.js' } })); g(d, 'init', '-q', '-b', 'main'); g(d, '-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '.'); g(d, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init'); return d; }
+const { signIn } = await import('./session.js');
 const { boot } = await import('../src/app.js');
 const { signMessage } = await import('../src/liaison.js');
 const port = 7600 + Math.floor(Math.random() * 300);
 const o = boot({ port, schedule: false });
 const T = o.hq.token; let fails = 0, passes = 0;
-const api = async (m, p, b) => { const r = await fetch(`http://127.0.0.1:${port}${p}`, { method: m, headers: { 'x-sentinel-token': T, 'content-type': 'application/json' }, body: b ? JSON.stringify(b) : undefined }); const j = await r.json(); return { status: r.status, ...(Array.isArray(j) ? { list: j } : j) }; };
+const api = async (m, p, b) => { const r = await fetch(`http://127.0.0.1:${port}${p}`, { method: m, headers: { 'x-sentinel-token': T, 'content-type': 'application/json', cookie: await signIn(o.hq.url) }, body: b ? JSON.stringify(b) : undefined }); const j = await r.json(); return { status: r.status, ...(Array.isArray(j) ? { list: j } : j) }; };
+// the same call made with only the access token (what code that read ~/.sentinel/token could do), or with a made-up session cookie
+const bare = async (m, p, b, cookie) => { const r = await fetch(`http://127.0.0.1:${port}${p}`, { method: m, headers: { 'x-sentinel-token': T, 'content-type': 'application/json', ...(cookie ? { cookie } : {}) }, body: b ? JSON.stringify(b) : undefined }); let j = {}; try { j = await r.json(); } catch { } return { status: r.status, ...j }; };
 const ok = (name, cond, extra = '') => { if (cond) passes++; else fails++; console.log(`${cond ? 'PASS' : 'FAIL'} ${name}${cond ? '' : ' ' + extra}`); };
 const until = async (fn, ms = 20000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await fn(); if (v) return v; await new Promise(r => setTimeout(r, 150)); } return null; };
 const mission = id => o.store.find('missions', id);
@@ -27,6 +30,21 @@ try {
   ok('every member reports to an existing superior', ppl.every(p => !p.superior || o.store.find('personnel', p.superior)));
   ok('distinct instructions for every member', new Set(ppl.map(p => p.instructions)).size === ppl.length);
   ok('API rejects missing token', (await fetch(`http://127.0.0.1:${port}/api/state`)).status === 401);
+  // ---- HQ browser sessions: the token alone can't approve or change settings ----
+  {
+    ok('the start link carries a sign-in key that is not the token', /[?&]key=[\w-]{20,}/.test(o.hq.url) && !o.hq.url.split('key=')[1].includes(T));
+    const tk = await bare('GET', '/api/session'); ok('token alone: session reports not signed in and never reveals the sign-in key', tk.status === 200 && tk.signedIn === false && !JSON.stringify(tk).includes(o.hq.url.split('key=')[1]), JSON.stringify(tk));
+    ok('signed-in browser: session reports signed in', (await api('GET', '/api/session')).signedIn === true);
+    ok('the token file holds only the token', fs.readFileSync(path.join(process.env.SENTINEL_HOME, 'token'), 'utf8').trim() === T && !fs.readdirSync(process.env.SENTINEL_HOME).some(f => { try { return fs.statSync(path.join(process.env.SENTINEL_HOME, f)).isFile() && fs.readFileSync(path.join(process.env.SENTINEL_HOME, f), 'utf8').includes(o.hq.url.split('key=')[1]); } catch { return false; } }));
+    const wrong = await fetch(`http://127.0.0.1:${port}/?token=${T}&key=not-the-key`, { redirect: 'manual' }); ok('a sign-in link with the wrong key is refused and sets no cookie', wrong.status === 401 && !wrong.headers.getSetCookie().length);
+    const viewOnly = await fetch(`http://127.0.0.1:${port}/?token=${T}`, { redirect: 'manual' }); ok('a token-only link still opens HQ, without a browser session', viewOnly.status === 302 && viewOnly.headers.getSetCookie().every(c => !c.startsWith('ss=')));
+    ok('settings: refused with the token alone', (await bare('POST', '/api/config', { autonomy: 'full' })).status === 403 && o.store.get('config').autonomy !== 'full');
+    ok('settings: refused with a made-up session cookie', (await bare('POST', '/api/config', { autonomy: 'full' }, 'ss=forged-session-value-forged-session')).status === 403);
+    ok('settings: sandbox accepts auto or off from a signed-in browser', (await api('POST', '/api/config', { sandbox: 'off' })).sandbox === 'off' && (await api('POST', '/api/config', { sandbox: 'auto' })).sandbox === 'auto' && (await api('POST', '/api/config', { sandbox: 'maybe' })).status === 400);
+    const a0 = o.cmd.requestApproval('merge', null, 'session test');
+    ok('approving: refused with the token alone', (await bare('POST', `/api/approvals/${a0.id}`, { approve: true })).status === 403 && o.store.find('approvals', a0.id).status === 'pending');
+    ok('denying: allowed with the token alone (always safe; `sentinel deny` uses it)', (await bare('POST', `/api/approvals/${a0.id}`, { approve: false })).approval?.status === 'denied');
+  }
   // ---- phase 2: personnel management ----
   let r = await api('POST', '/api/personnel', { callsign: 'Meridian', specialization: 'Accessibility', dept: 'fe', superior: 'CPT-FE', profile: 'engineer', model: 'haiku', skills: ['WCAG'], instructions: 'Fix accessibility issues.' });
   ok('recruit an agent', r.id === 'AG-MERIDIAN' && r.status === 'active', JSON.stringify(r));
@@ -38,6 +56,9 @@ try {
   const d1 = repo('demo');
   r = await api('POST', '/api/projects', { path: d1, testCommand: 'npm test', objective: 'Arithmetic library' }); ok('register project', r.id === 'demo', JSON.stringify(r));
   ok('non-git folder refused', (await api('POST', '/api/projects', { path: tmp })).status === 400);
+  ok('turning a project\'s autonomy off works with the token alone', (await bare('POST', '/api/projects/demo', { autonomy: false })).autonomy === false);
+  ok('turning it back on needs the browser session', (await bare('POST', '/api/projects/demo', { autonomy: true })).status === 403 && (await api('POST', '/api/projects/demo', { autonomy: true })).autonomy === true);
+  ok('letting tests use localhost needs the browser session', (await bare('POST', '/api/projects/demo', { testLoopback: true })).status === 403 && (await api('POST', '/api/projects/demo', { testLoopback: true })).testLoopback === true && (await api('POST', '/api/projects/demo', { testLoopback: false })).testLoopback === false);
   r = await api('POST', '/api/order', { text: 'Fix the failing tests in demo' }); ok('order accepted', !!r.accepted);
   const m1 = await until(() => o.store.get('missions').find(m => m.status === 'complete'), 30000);
   ok('mission completed', !!m1, JSON.stringify(o.store.get('missions').map(m => [m.id, m.status, m.stage, (m.history || []).slice(-1)[0]?.note])));

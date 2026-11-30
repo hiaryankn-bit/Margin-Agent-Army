@@ -14,6 +14,7 @@ const { seedOrg, PROFILES, FORBIDDEN, testCommandRule, denyRules } = await impor
 const { Engine, agentEnv } = await import('../src/engine.js');
 const mem = await import('../src/memory.js');
 const ws = await import('../src/workspace.js');
+const sbx = await import('../src/sandbox.js');
 let passes = 0, fails = 0;
 const ok = (name, cond, extra = '') => { if (cond) passes++; else fails++; console.log(`${cond ? 'PASS' : 'FAIL'} ${name}${cond ? '' : ' ' + extra}`); };
 const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -181,6 +182,51 @@ try {
     ok('a timed-out test command is killed with its children and does not hang', !to.ok && to.timedOut && Date.now() - t0 < 8000, `${Date.now() - t0} ms`);
     const t1 = Date.now(); const pr = ws.runCommand(d, 'sleep 30', 60000); await sleep(200); const nk = ws.killAll(); const kr = await pr;
     ok('killAll (used by halt) stops running test commands', nk >= 1 && !kr.ok && Date.now() - t1 < 8000);
+  }
+  // ---------- OS sandbox (src/sandbox.js) ----------
+  {
+    const H = path.join(tmp, 'sbx-user'); fs.mkdirSync(H, { recursive: true }); const SH = path.join(H, '.sentinel'), ECO = path.join(H, '.agent-ecosystem');
+    const wt = path.join(SH, 'workspaces', 'demo', 'M-0001'); fs.mkdirSync(wt, { recursive: true }); fs.mkdirSync(ECO, { recursive: true });
+    const restore = { platform: process.platform, exec: sbx.SANDBOX_EXEC, exists: f => fs.existsSync(f), mode: 'auto', home: null, sentinelHome: null, sharedHome: null, hqPort: null };
+    sbx.configureSandbox({ home: H, sentinelHome: SH, sharedHome: ECO, hqPort: 7171 });
+    sbx.configureSandbox({ platform: 'linux' }); ok('sandbox: off on Linux, with the reason', !sbx.sandboxStatus().on && /macOS only/.test(sbx.sandboxStatus().reason));
+    sbx.configureSandbox({ platform: 'darwin', exists: () => false }); ok('sandbox: off on a Mac without sandbox-exec', !sbx.sandboxStatus().on && /not found/.test(sbx.sandboxStatus().reason));
+    sbx.configureSandbox({ exists: () => true }); ok('sandbox: on on a Mac with sandbox-exec', sbx.sandboxStatus().on);
+    let mode = 'off'; sbx.configureSandbox({ mode: () => mode }); ok('sandbox: the "off" setting turns it off (read at each run)', !sbx.sandboxStatus().on); mode = 'auto'; ok('sandbox: back on when the setting is auto', sbx.sandboxStatus().on);
+    process.env.SENTINEL_SANDBOX = 'off'; ok('sandbox: SENTINEL_SANDBOX=off turns it off', !sbx.sandboxStatus().on); delete process.env.SENTINEL_SANDBOX;
+    const tp = sbx.testProfile({ cwd: wt }); const at = re => tp.search(re);
+    ok('test profile: denies reading Sentinel\'s home, the envoy key, ~/.ssh and ~/.aws', /\(deny file-read-data file-write\*/.test(tp) && [SH, path.join(ECO, 'envoy.key'), path.join(H, '.ssh'), path.join(H, '.aws')].every(p => tp.includes(JSON.stringify(sbx.canonical(p)))), tp);
+    ok('test profile: no network, localhost included', tp.includes('(deny network-outbound (remote ip "*:*"))') && tp.includes('(deny network-outbound (remote ip "localhost:*"))') && !/allow network/.test(tp));
+    ok('test profile: writes only in the worktree and temp folders (allowed after everything is denied)', at(/\(deny file-write\* \(subpath "\/"\)\)/) > at(/deny file-read-data/) && at(/\(allow file-read\* file-write\*/) > at(/\(deny file-write\* \(subpath "\/"\)\)/) && tp.includes(`(subpath ${JSON.stringify(sbx.canonical(wt))})`) && tp.includes('(subpath "/private/tmp")'));
+    const tl = sbx.testProfile({ cwd: wt, loopback: true });
+    ok('test profile with loopback: localhost allowed except HQ\'s port', tl.indexOf('(allow network-outbound (remote ip "localhost:*"))') > tl.indexOf('(deny network-outbound (remote ip "localhost:*"))') && tl.lastIndexOf('(deny network-outbound (remote ip "localhost:7171"))') > tl.indexOf('(allow network-outbound (remote ip "localhost:*"))'));
+    let threw = null; try { sbx.testProfile({ cwd: SH }); } catch (x) { threw = x.message; } ok('a run in Sentinel\'s home itself is refused (it would re-open the token)', /contains Sentinel's home/.test(threw || ''));
+    threw = null; try { sbx.testProfile({ cwd: H }); } catch (x) { threw = x.message; } ok('a run in a folder above Sentinel\'s home is refused', /contains Sentinel's home/.test(threw || ''));
+    const evil = path.join(tmp, 'a"b) (allow default'); const ep = sbx.testProfile({ cwd: evil });
+    ok('paths are escaped, so a folder name can\'t inject profile rules', ep.includes(`(subpath "${sbx.canonical(evil).replace(/"/g, '\\"')}")`) && (ep.match(/\(allow default\)/g) || []).length === 1);
+    const settings = path.join(SH, 'agent-settings-sandboxed.json');
+    const ap = sbx.agentProfile({ cwd: wt, readable: [settings], env: { HTTPS_PROXY: 'http://127.0.0.1:8899', HTTP_PROXY: 'http://localhost:7171' } });
+    ok('agent profile: secrets denied, then its own settings file let back in', ap.indexOf(`(literal ${JSON.stringify(sbx.canonical(settings))})`) > ap.indexOf('(deny file-read-data'));
+    ok('agent profile: localhost closed, but a loopback proxy stays open (never HQ\'s port)', ap.includes('(deny network-outbound (remote ip "localhost:*"))') && ap.includes('(allow network-outbound (remote ip "localhost:8899"))') && !ap.includes('localhost:7171"))\n') && !/allow network-outbound \(remote ip "localhost:7171"\)/.test(ap));
+    ok('agent profile: writes in the worktree and Claude Code\'s state, but its settings, skills, plugins and hooks stay read-only', ap.includes(`(subpath ${JSON.stringify(path.join(sbx.canonical(H), '.claude'))})`) && ap.includes('.claude\\.json') && ap.lastIndexOf(`(literal ${JSON.stringify(path.join(sbx.canonical(H), '.claude', 'settings.json'))})`) > ap.indexOf(`(subpath ${JSON.stringify(path.join(sbx.canonical(H), '.claude'))})`) && ['skills', 'plugins', 'hooks'].every(d => ap.includes(JSON.stringify(path.join(sbx.canonical(H), '.claude', d)))));
+    ok('both profiles block launching things outside the sandbox (LaunchServices, Apple Events) and the ssh-agent and Docker sockets', [tp, ap].every(p => p.includes('com.apple.coreservices.launchservicesd') && p.includes('com.apple.coreservices.appleevents') && p.includes('Listeners$') && p.includes('docker\\.sock$')));
+    const fake = path.join(here, 'fake-sandbox-exec.js'); const log = path.join(tmp, 'sbx.jsonl'); process.env.MOCK_SBX_LOG = log;
+    sbx.configureSandbox({ exec: fake });
+    const w = sbx.wrapTest(wt, 'npm test'); ok('wrapTest: sh -c <cmd> under sandbox-exec -p <test profile>', w.sandboxed && w.bin === fake && w.args[0] === '-p' && /deny network-outbound/.test(w.args[1]) && w.args.slice(2).join(' ') === '/bin/sh -c npm test');
+    const r = await ws.runCommand(wt, 'echo sandboxed-run', 10e3); const lg = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map(l => JSON.parse(l)) : [];
+    ok('runCommand: the test command runs inside the test profile and reports it', r.ok && r.sandboxed && /sandboxed-run/.test(r.tail) && lg.some(x => x.bin === '/bin/sh' && x.args[1] === 'echo sandboxed-run' && x.profile.includes(JSON.stringify(sbx.canonical(wt))) && x.profile.includes('(remote ip "*:*")')), JSON.stringify(r));
+    // engineer runs (they run the test command) go under the agent profile; officer runs don't
+    const es = fresh(); seedOrg(es); const e = new Engine(es); e.retryDelayMs = 20; const ewt = path.join(es.home, 'workspaces', 'p', 'M-0009'); fs.mkdirSync(ewt, { recursive: true }); sbx.configureSandbox({ sentinelHome: es.home, sharedHome: es.shared });
+    fs.writeFileSync(log, ''); const nCalls = calls().length;
+    await e.run(es.find('personnel', 'AG-FS'), 'Look around the worktree', { cwd: ewt, mission: 'M-0009', purpose: 'implement', testCommand: 'npm test' });
+    await e.run(es.find('personnel', 'COL-LOG'), 'Assess cost', {});
+    const lg2 = fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)); const c2 = calls().slice(nCalls);
+    ok('engine: the engineer session runs under the agent profile, with the sandboxed settings file', lg2.length === 1 && lg2[0].bin === process.env.SENTINEL_CLAUDE_BIN && lg2[0].profile.includes('(deny network-outbound (remote ip "localhost:*"))') && c2[0] && c2[0].settings === e.sandboxedSettingsFile && JSON.parse(fs.readFileSync(e.sandboxedSettingsFile, 'utf8')).sandbox.enabled === false, JSON.stringify({ lg2: lg2.length, c2 }));
+    ok('engine: officer runs (no test command, no worktree) are not wrapped', c2.length === 2 && c2[1].settings === e.settingsFile);
+    ok('engine: sandboxed runs are recorded as such', es.get('runs').some(x => x.agent === 'AG-FS' && x.sandboxed) && es.get('runs').some(x => x.agent === 'COL-LOG' && !x.sandboxed));
+    sbx.configureSandbox({ platform: 'linux' }); const r2 = await ws.runCommand(wt, 'echo plain', 10e3); ok('runCommand: unsandboxed where sandbox-exec is unavailable, and says so', r2.ok && r2.sandboxed === false);
+    ok('doctor self-test: nothing to probe when the sandbox is off', (await sbx.selfTest()).length === 0);
+    sbx.configureSandbox(restore); delete process.env.MOCK_SBX_LOG;
   }
   // ---------- single instance ----------
   {

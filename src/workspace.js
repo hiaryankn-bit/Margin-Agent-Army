@@ -3,6 +3,8 @@
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import { wrapTest } from './sandbox.js';
 
 export const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64e6 }).trim();
 export const tryGit = (cwd, ...a) => { try { return git(cwd, ...a); } catch (e) { return null; } };
@@ -57,12 +59,18 @@ const running = new Set();
 export function killAll() { let n = 0; for (const k of running) { k('SIGTERM'); setTimeout(() => k('SIGKILL'), 3000).unref(); n++; } return n; }
 // Run the project's registered test command (the only shell command Sentinel itself runs in a project).
 // It runs in its own process group so a timeout kills the whole tree (npm → node → ...), and the
-// result never waits on a grandchild that keeps the output pipe open.
-export function runCommand(cwd, cmd, timeoutMs = 15 * 60e3, maxTail = 4000) {
+// result never waits on a grandchild that keeps the output pipe open. On macOS it runs under
+// sandbox-exec (src/sandbox.js): no network, no reads of Sentinel's home or credentials, writes only
+// in cwd and temp folders. opts.loopback lets tests reach their own servers on 127.0.0.1 (not HQ).
+export function runCommand(cwd, cmd, timeoutMs = 15 * 60e3, maxTail = 4000, opts = {}) {
   return new Promise(resolve => {
-    const t0 = Date.now(); let out = '', timedOut = false, done = false, grace = null;
-    const finish = (code, extra = '') => { if (done) return; done = true; running.delete(kill); clearTimeout(t); clearTimeout(grace); out += extra; resolve({ code, ok: code === 0 && !timedOut, ms: Date.now() - t0, timedOut, tail: out.slice(-maxTail) }); };
-    let ch; try { ch = spawn('/bin/sh', ['-c', cmd], { cwd, detached: true, env: { ...process.env, CI: '1', FORCE_COLOR: '0' } }); } catch (e) { return resolve({ code: -1, ok: false, ms: 0, timedOut, tail: String(e.message) }); }
+    const t0 = Date.now(); let out = '', timedOut = false, done = false, grace = null, sandboxed = false;
+    const finish = (code, extra = '') => { if (done) return; done = true; running.delete(kill); clearTimeout(t); clearTimeout(grace); out += extra; resolve({ code, ok: code === 0 && !timedOut, ms: Date.now() - t0, timedOut, sandboxed, tail: out.slice(-maxTail) }); };
+    let w; try { w = wrapTest(cwd, cmd, { loopback: !!opts.loopback }); } catch (e) { return resolve({ code: -1, ok: false, ms: 0, timedOut, sandboxed, tail: `[sentinel] could not build the sandbox: ${e.message}` }); }
+    sandboxed = w.sandboxed;
+    // inside the sandbox home is read-only, so package managers get caches in the temp folder
+    const caches = sandboxed ? { npm_config_cache: path.join(os.tmpdir(), 'sentinel-npm-cache'), XDG_CACHE_HOME: path.join(os.tmpdir(), 'sentinel-cache') } : {};
+    let ch; try { ch = spawn(w.bin, w.args, { cwd, detached: true, env: { ...process.env, CI: '1', FORCE_COLOR: '0', ...caches } }); } catch (e) { return resolve({ code: -1, ok: false, ms: 0, timedOut, sandboxed, tail: String(e.message) }); }
     const kill = s => { try { process.kill(-ch.pid, s); } catch { try { ch.kill(s); } catch { } } }; running.add(kill);
     const t = setTimeout(() => { timedOut = true; out += `\n[sentinel] killed after ${Math.round(timeoutMs / 60e3 * 10) / 10} min`; kill('SIGTERM'); setTimeout(() => kill('SIGKILL'), 3000).unref(); }, timeoutMs);
     const add = b => { out += b; if (out.length > 2e6) out = out.slice(-1e6); };

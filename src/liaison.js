@@ -25,6 +25,7 @@ import { spawn } from 'node:child_process';
 import { remember, fingerprint, similar } from './memory.js';
 import * as ws from './workspace.js';
 import { agentEnv } from './engine.js';
+import { agentProfile, wrap, sandboxStatus } from './sandbox.js';
 
 const LOCK_STALE_MS = 30e3, LOCK_WAIT_MS = 15e3, UNSIGNED_GRACE_MS = 120e3;
 const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -176,16 +177,24 @@ export class Liaison {
       `python3, mkdir and cp are unavailable: skip the live session page and create session files with the Write tool. ` +
       `Stop once the design sketch, design, plan, meeting notes or audit report is written: do not execute Phase 5, do not create GitHub issues, do not commit, and write only under .claude/council/ and .claude/prd/. ` +
       `If you want Sentinel to implement something, say so in your plan. End your reply with a short summary and the session folder path.`;
-    const args = ['-p', prompt, '--output-format', 'json', '--permission-mode', 'dontAsk', '--max-turns', '120', '--no-session-persistence', '--allowedTools', ...COUNCIL_TOOLS, '--disallowedTools', ...COUNCIL_DENY];
+    // On macOS the council session runs under sandbox-exec: it can't read Sentinel's home (other than its
+    // own workspace), the envoy key or credentials, can't reach localhost (HQ), and writes only in its
+    // workspace, temp folders and Claude Code's own state. Claude Code's own sandbox is turned off
+    // inside it (it can't nest).
+    const sandboxed = sandboxStatus().on;
+    const args = ['-p', prompt, '--output-format', 'json', '--permission-mode', 'dontAsk', '--max-turns', '120', '--no-session-persistence', ...(sandboxed ? ['--settings', '{"sandbox":{"enabled":false}}'] : []), '--allowedTools', ...COUNCIL_TOOLS, '--disallowedTools', ...COUNCIL_DENY];
     this.#gate(); // re-checked right before spawning
-    this.#hist(id, 'sentinel', 'Council session started', { status: 'running', startedAt: Date.now(), workspace: cwd });
-    const runKey = `council-${id}`; const bin = this.engine.cfg().bin;
+    const env = { ...agentEnv(this.engine.cfg().agentEnv || []), SENTINEL_REQUEST_ID: id };
+    const w = sandboxed ? wrap(this.engine.cfg().bin, args, agentProfile({ cwd, env })) : { bin: this.engine.cfg().bin, args, sandboxed: false };
+    if (w.sandboxed) env.DISABLE_AUTOUPDATER = '1';
+    this.#hist(id, 'sentinel', 'Council session started', { status: 'running', startedAt: Date.now(), workspace: cwd, sandboxed: w.sandboxed });
+    const runKey = `council-${id}`;
     const out = await new Promise(res => {
       let s = '', e = '', ch, finished = false, t = null;
       const done = v => { if (finished) return; finished = true; clearTimeout(t); this.engine.active.delete(runKey); res(v); };
       // its own process group, registered with the engine so halt() kills it and everything it spawned;
       // it gets the same allow-listed environment as every agent
-      try { ch = spawn(bin, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32', env: { ...agentEnv(this.engine.cfg().agentEnv || []), SENTINEL_REQUEST_ID: id } }); } catch (err) { return res({ code: -1, s: '', e: err.message }); }
+      try { ch = spawn(w.bin, w.args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32', env }); } catch (err) { return res({ code: -1, s: '', e: err.message }); }
       this.engine.active.set(runKey, ch);
       t = setTimeout(() => { try { process.kill(-ch.pid, 'SIGTERM'); } catch { try { ch.kill('SIGTERM'); } catch { } } }, (this.store.get('config').councilTimeoutMin || 60) * 60e3);
       ch.stdout.setEncoding('utf8'); ch.stderr.setEncoding('utf8');

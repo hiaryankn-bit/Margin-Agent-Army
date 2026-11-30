@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { RANKS, RANK_TITLE, PROFILES, rankLevel, subordinates } from './org.js';
 import { remember, tokens } from './memory.js';
 import { isRepo } from './workspace.js';
+import { sandboxStatus, SANDBOX_MODES } from './sandbox.js';
 
 const UI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2' };
@@ -53,6 +54,16 @@ function search(items, q, text = m => m.text) {
 
 export function serve({ store, engine, cmd, liaison, scheduler, port = 7171 }) {
   const TOKEN = token(store); const clients = new Set();
+  // Browser sessions. The token (in ~/.sentinel/token) is enough to look around and to give orders,
+  // but anything that lets work reach your code without you (approving, changing settings, turning a
+  // project's autonomy or test loopback on) also needs a browser session. Sessions are opened only by
+  // the sign-in key in the link `sentinel start` prints. The key and the sessions live only in this
+  // process's memory: they are never written to disk, so code that reads the token file can't get them.
+  const LOGIN_KEY = crypto.randomBytes(18).toString('base64url');
+  const sessions = new Map(); const MAX_SESSIONS = 16;
+  const newSession = () => { const sid = crypto.randomBytes(24).toString('base64url'); sessions.set(sid, Date.now()); while (sessions.size > MAX_SESSIONS) sessions.delete(sessions.keys().next().value); return sid; };
+  const signedIn = req => { const c = cookies(req).ss; let hit = false; if (c) for (const sid of sessions.keys()) if (safeEq(c, sid)) hit = true; return hit; };
+  const needSession = (req, what) => { if (!signedIn(req)) throw new HttpError(403, `${what} needs the HQ app opened from the link \`sentinel start\` printed this time (it has a sign-in key that changes every start). The access token alone can't do this.`); };
   const meta = store.get('meta');
   // Orders are kept in meta so the Command Terminal can follow them across reloads and restarts.
   meta.orders = Array.isArray(meta.orders) ? meta.orders : [];
@@ -96,7 +107,7 @@ export function serve({ store, engine, cmd, liaison, scheduler, port = 7171 }) {
   const routes = {
     // The HQ app runs same-origin with the HttpOnly cookie; it fetches the token here to send it on POSTs.
     // Cross-site pages can't read this response (no CORS), so they can't forge the header.
-    'GET /api/session': () => ({ token: TOKEN, port: actualPort() }),
+    'GET /api/session': (_, __, ___, req) => ({ token: TOKEN, port: actualPort(), signedIn: signedIn(req), sandbox: sandboxStatus() }),
     'GET /api/state': () => {
       const ms = store.get('missions'), ppl = store.get('personnel'), pr = store.get('proposals');
       const runs = store.get('runs').filter(r => r.status === 'running');
@@ -251,7 +262,7 @@ export function serve({ store, engine, cmd, liaison, scheduler, port = 7171 }) {
 
     // ---------- projects (shared registry) ----------
     'GET /api/projects': () => cmd.projects(),
-    'POST /api/projects': (_, b) => {
+    'POST /api/projects': (_, b, __, req) => {
       const raw = str(b.path, 'Folder', { required: true, max: 1024 });
       const p = path.resolve(raw.replace(/^~(?=\/|$)/, process.env.HOME || ''));
       if (!fs.existsSync(p) || !fs.statSync(p).isDirectory()) bad('That folder doesn’t exist'); if (!isRepo(p)) bad('Sentinel works on git repositories (it needs worktrees). Run git init there first.');
@@ -259,10 +270,11 @@ export function serve({ store, engine, cmd, liaison, scheduler, port = 7171 }) {
       const id = (str(b.id, 'Id', { max: 30 }) || path.basename(p)).toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 30) || 'project';
       if (list.some(x => x.id === id || x.path === p)) conflict('Already registered');
       const baseBranch = str(b.baseBranch, 'Base branch', { max: 100 }); if (baseBranch && !/^[\w./-]+$/.test(baseBranch)) bad('Base branch name is not valid');
-      const pj = { id, name: str(b.name, 'Name', { max: 60 }) || path.basename(p), path: p, objective: str(b.objective, 'Objective', { max: 500 }), testCommand: str(b.testCommand, 'Test command', { max: 300 }), baseBranch, watch: b.watch == null ? true : bool(b.watch, 'Watch'), autonomy: b.autonomy == null ? true : bool(b.autonomy, 'Autonomy'), organizations: ['sentinel'], registeredBy: 'user', registeredAt: Date.now(), status: 'active', architecture: '', weaknesses: [], completed: [] };
+      const pj = { id, name: str(b.name, 'Name', { max: 60 }) || path.basename(p), path: p, objective: str(b.objective, 'Objective', { max: 500 }), testCommand: str(b.testCommand, 'Test command', { max: 300 }), baseBranch, watch: b.watch == null ? true : bool(b.watch, 'Watch'), autonomy: b.autonomy == null ? true : bool(b.autonomy, 'Autonomy'), testLoopback: b.testLoopback == null ? false : bool(b.testLoopback, 'Test loopback'), organizations: ['sentinel'], registeredBy: 'user', registeredAt: Date.now(), status: 'active', architecture: '', weaknesses: [], completed: [] };
+      if (pj.testLoopback) needSession(req, 'Letting tests use localhost');
       list.push(pj); store.touch('projects'); store.audit('USER', 'project.register', { id, path: p }); return pj;
     },
-    'POST /api/projects/:id': ({ id }, b) => {
+    'POST /api/projects/:id': ({ id }, b, _, req) => {
       const list = store.reloadShared('projects'); const pj = list.find(x => x.id === id); if (!pj) notFound('No such project');
       const patch = {};
       if ('name' in b) patch.name = str(b.name, 'Name', { required: true, max: 60 });
@@ -270,7 +282,8 @@ export function serve({ store, engine, cmd, liaison, scheduler, port = 7171 }) {
       if ('testCommand' in b) patch.testCommand = str(b.testCommand, 'Test command', { max: 300 });
       if ('baseBranch' in b) { patch.baseBranch = str(b.baseBranch, 'Base branch', { max: 100 }); if (patch.baseBranch && !/^[\w./-]+$/.test(patch.baseBranch)) bad('Base branch name is not valid'); }
       if ('watch' in b) patch.watch = bool(b.watch, 'Watch');
-      if ('autonomy' in b) patch.autonomy = bool(b.autonomy, 'Autonomy');
+      if ('autonomy' in b) { patch.autonomy = bool(b.autonomy, 'Autonomy'); if (patch.autonomy && pj.autonomy === false) needSession(req, 'Turning autonomy on'); }
+      if ('testLoopback' in b) { patch.testLoopback = bool(b.testLoopback, 'Test loopback'); if (patch.testLoopback && !pj.testLoopback) needSession(req, 'Letting tests use localhost'); }
       if ('status' in b) { if (!PROJECT_STATUS.includes(b.status)) bad('Status must be active or archived'); patch.status = b.status; }
       if (!Object.keys(patch).length) bad('Nothing to change');
       Object.assign(pj, patch); store.touch('projects'); store.audit('USER', 'project.update', { id, fields: Object.keys(patch) }); return pj;
@@ -278,9 +291,10 @@ export function serve({ store, engine, cmd, liaison, scheduler, port = 7171 }) {
 
     // ---------- approvals: the user is the final authority ----------
     'GET /api/approvals': () => store.get('approvals').slice().reverse(),
-    'POST /api/approvals/:id': ({ id }, b) => {
+    'POST /api/approvals/:id': ({ id }, b, _, req) => {
       const a = store.find('approvals', id); if (!a) notFound('No such approval'); if (a.status !== 'pending') conflict(`Already ${a.status}`);
-      return cmd.decide(id, bool(b.approve, 'approve'), 'USER', str(b.note, 'Note', { max: 500 }));
+      const yes = bool(b.approve, 'approve'); if (yes) needSession(req, 'Approving'); // denying is always safe
+      return cmd.decide(id, yes, 'USER', str(b.note, 'Note', { max: 500 }));
     },
 
     // ---------- Agent Council liaison ----------
@@ -303,8 +317,9 @@ export function serve({ store, engine, cmd, liaison, scheduler, port = 7171 }) {
     'POST /api/halt': () => { if (!engine.halted) engine.halt('USER'); return { halted: true }; },
     'POST /api/resume': () => { if (engine.halted) { engine.resume('USER'); cmd.kick(); } return { halted: false }; },
     'GET /api/config': () => ({ ...store.get('config'), schedule: scheduler.cfg() }),
-    'POST /api/config': (_, b) => {
-      const allowed = { autonomy: v => ['manual', 'assisted', 'full'].includes(v) ? v : bad('Autonomy must be manual, assisted or full'), autonomous: v => bool(v, 'Scheduled operations'), jointReview: v => bool(v, 'Joint review'),
+    'POST /api/config': (_, b, __, req) => {
+      needSession(req, 'Changing settings');
+      const allowed = { sandbox: v => SANDBOX_MODES.includes(v) ? v : bad(`Sandbox must be ${SANDBOX_MODES.join(' or ')}`), autonomy: v => ['manual', 'assisted', 'full'].includes(v) ? v : bad('Autonomy must be manual, assisted or full'), autonomous: v => bool(v, 'Scheduled operations'), jointReview: v => bool(v, 'Joint review'),
         dailyBudgetUsd: v => num(v, 'Daily budget', 0, 500), maxAgents: v => int(v, 'Agents at once', 1, 8), maxMissions: v => int(v, 'Missions at once', 1, 6), maxAutoMissionsPerDay: v => int(v, 'Automatic missions per day', 0, 20),
         reconHour: v => int(v, 'Reconnaissance hour', 0, 23), briefingHour: v => int(v, 'Briefing hour', 0, 23), agentTimeoutMin: v => int(v, 'Engineer time limit', 2, 120) };
       const unknown = Object.keys(b).filter(k => !allowed[k]); if (unknown.length) bad(`Unknown setting: ${unknown.join(', ')}`);
@@ -349,7 +364,7 @@ export function serve({ store, engine, cmd, liaison, scheduler, port = 7171 }) {
     if (m && m.badEncoding) return json(res, 400, { error: 'Malformed URL encoding' });
     if (!m) return json(res, 404, { error: 'Not found' });
     if (!m.fn) return json(res, 405, { error: 'Method not allowed' }, { allow: m.allow.join(', ') });
-    try { const b = req.method === 'POST' ? await body(req) : {}; const out = await m.fn(m.params, b, u.searchParams); return json(res, 200, out ?? {}); }
+    try { const b = req.method === 'POST' ? await body(req) : {}; const out = await m.fn(m.params, b, u.searchParams, req); return json(res, 200, out ?? {}); }
     catch (e) { const status = e.status || (/^(Unknown project|No pending approval)/.test(e.message) ? 400 : 500); if (status === 500) store.audit('system', 'hq.error', { path: u.pathname, error: String(e.message).slice(0, 200) }); return json(res, status, { error: e.message || 'Internal error' }); }
   }
 
@@ -371,8 +386,15 @@ export function serve({ store, engine, cmd, liaison, scheduler, port = 7171 }) {
       if (!hostOk(req)) return json(res, 403, { error: 'Sentinel HQ only answers on 127.0.0.1 or localhost' });
       let u; try { u = new URL(req.url, 'http://127.0.0.1'); } catch { return json(res, 400, { error: 'Bad request' }); }
       if (req.method === 'GET' && u.searchParams.has('token')) {
-        if (!safeEq(u.searchParams.get('token'), TOKEN)) { res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS }); return res.end('That access link is not valid. Use the one `sentinel start` printed.'); }
-        res.writeHead(302, { 'set-cookie': `st=${TOKEN}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`, location: '/', 'cache-control': 'no-store', ...SECURITY_HEADERS }); return res.end();
+        const deny = msg => { res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', ...SECURITY_HEADERS }); return res.end(msg); };
+        if (!safeEq(u.searchParams.get('token'), TOKEN)) return deny('That access link is not valid. Use the one `sentinel start` printed.');
+        const set = [`st=${TOKEN}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`];
+        if (u.searchParams.has('key')) {
+          if (!safeEq(u.searchParams.get('key'), LOGIN_KEY)) return deny('That sign-in link is from an earlier start of HQ. Use the link `sentinel start` printed this time.');
+          set.push(`ss=${newSession()}; HttpOnly; SameSite=Strict; Path=/`); // a browser-session cookie: gone when HQ restarts
+          store.audit('USER', 'hq.signin', { sessions: sessions.size });
+        }
+        res.writeHead(302, { 'set-cookie': set, location: '/', 'cache-control': 'no-store', ...SECURITY_HEADERS }); return res.end();
       }
       if (u.pathname.startsWith('/api/')) return await handleApi(req, res, u);
       return handleStatic(req, res, u);
@@ -380,5 +402,6 @@ export function serve({ store, engine, cmd, liaison, scheduler, port = 7171 }) {
   });
   srv.headersTimeout = 20e3; srv.requestTimeout = 60e3;
   srv.listen(port, '127.0.0.1');
-  return { server: srv, url: `http://127.0.0.1:${port}/?token=${TOKEN}`, token: TOKEN };
+  // the sign-in link is only ever printed (by `sentinel start`), never stored
+  return { server: srv, url: `http://127.0.0.1:${port}/?token=${TOKEN}&key=${LOGIN_KEY}`, token: TOKEN };
 }

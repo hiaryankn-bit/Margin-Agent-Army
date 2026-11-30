@@ -7,6 +7,7 @@ import path from 'node:path';
 import { PROFILES, FORBIDDEN, RANK_TITLE, denyRules, testCommandRule } from './org.js';
 import { recall } from './memory.js';
 import { killAll as killCommands } from './workspace.js';
+import { agentProfile, wrap, sandboxStatus } from './sandbox.js';
 
 // Agents get only the environment Claude Code needs (auth, proxy, locale), never the user's other
 // secrets. Extra names can be allowed with config.agentEnv or SENTINEL_AGENT_ENV (comma list; "X_*" = prefix).
@@ -28,7 +29,14 @@ export class Engine {
   cfg() { const c = this.store.get('config'); return { bin: process.env.SENTINEL_CLAUDE_BIN || c.claudeBin || 'claude', maxAgents: c.maxAgents || 2, dailyBudgetUsd: c.dailyBudgetUsd ?? 10, officerTimeoutMs: (c.officerTimeoutMin || 6) * 60e3, agentTimeoutMs: (c.agentTimeoutMin || 25) * 60e3, settingSources: c.agentSettingSources ?? 'user', agentEnv: Array.isArray(c.agentEnv) ? c.agentEnv : [] }; }
   // Sentinel's own settings for every agent: the deny list again (settings can't be widened by the
   // project's .claude/settings.json, which is not loaded), no hooks, no project MCP servers.
-  #writeSettings() { const f = path.join(this.store.home, 'agent-settings.json'); const v = { permissions: { deny: FORBIDDEN, defaultMode: 'dontAsk' }, disableAllHooks: true, enableAllProjectMcpServers: false }; try { fs.writeFileSync(f, JSON.stringify(v, null, 1), { mode: 0o600 }); } catch { } return f; }
+  // Runs Sentinel wraps in its own sandbox-exec profile turn Claude Code's sandbox off (a second
+  // sandbox can't be applied inside the first, so its Bash calls would fail).
+  #writeSettings() {
+    const v = { permissions: { deny: FORBIDDEN, defaultMode: 'dontAsk' }, disableAllHooks: true, enableAllProjectMcpServers: false };
+    const f = path.join(this.store.home, 'agent-settings.json'), sf = path.join(this.store.home, 'agent-settings-sandboxed.json');
+    try { fs.writeFileSync(f, JSON.stringify(v, null, 1), { mode: 0o600 }); fs.writeFileSync(sf, JSON.stringify({ ...v, sandbox: { enabled: false } }, null, 1), { mode: 0o600 }); } catch { }
+    this.sandboxedSettingsFile = sf; return f;
+  }
   spentToday() { const m = this.store.get('meta'); return (m.spend || {})[new Date().toISOString().slice(0, 10)] || 0; }
   overBudget() { const b = this.cfg().dailyBudgetUsd; return b > 0 && this.spentToday() >= b; }
   #addSpend(usd) { const m = this.store.get('meta'); m.spend = m.spend || {}; const d = new Date().toISOString().slice(0, 10); m.spend[d] = (m.spend[d] || 0) + (usd || 0); this.store.touch('meta'); }
@@ -65,9 +73,14 @@ export class Engine {
     const prof = PROFILES[agent.profile]; if (!prof) throw err(`${agent.callsign} has an unknown permission profile`, 'config');
     const fullPrompt = prompt + (o.expectJson ? `\n\nFinish your reply with exactly one JSON object in a \`\`\`json code block, matching this shape:\n${o.expectJson}` : '');
     const testRule = prof.testCommand ? testCommandRule(o.testCommand) : null;
+    // Write profiles run the project's test command (code the agents wrote) inside the session, so on
+    // macOS the whole session runs under sandbox-exec: no reads of Sentinel's home or credentials, no
+    // localhost (HQ), writes only in the worktree, temp folders and Claude Code's own state.
+    const sandbox = prof.testCommand && o.cwd && sandboxStatus().on;
+    const settingsFile = sandbox ? this.sandboxedSettingsFile : this.settingsFile;
     const args = ['-p', fullPrompt, '--output-format', 'json', '--model', agent.model, '--append-system-prompt', this.systemPrompt(agent, prompt.slice(0, 600)),
       '--permission-mode', 'dontAsk', '--max-turns', String(o.maxTurns || (prof.write ? 60 : 25)), '--no-session-persistence',
-      '--settings', this.settingsFile, '--setting-sources', cfg.settingSources, '--strict-mcp-config',
+      '--settings', settingsFile, '--setting-sources', cfg.settingSources, '--strict-mcp-config',
       '--allowedTools', ...prof.tools, ...(testRule ? [testRule] : []), '--disallowedTools', ...denyRules(testRule ? o.testCommand : '')];
     if (o.addDirs) for (const d of o.addDirs) args.push('--add-dir', d);
     const timeoutMs = o.timeoutMs || (prof.write ? cfg.agentTimeoutMs : cfg.officerTimeoutMs);
@@ -77,11 +90,13 @@ export class Engine {
       await this.#slot();
       let retry = false;
       const runId = this.store.nextId('R'); const t0 = Date.now();
-      const rec = this.store.insert('runs', { id: runId, agent: agent.id, mission: o.mission || null, purpose: o.purpose || '', cwd: o.cwd || null, startedAt: t0, status: 'running', attempt });
+      const rec = this.store.insert('runs', { id: runId, agent: agent.id, mission: o.mission || null, purpose: o.purpose || '', cwd: o.cwd || null, startedAt: t0, status: 'running', attempt, sandboxed: !!sandbox });
       try {
         if (this.halted) throw err('Organization halted', 'halted');
         this.#setStatus(agent);
-        const out = await this.#exec(cfg.bin, args, o.cwd || this.store.home, timeoutMs, runId, agentEnv(cfg.agentEnv));
+        const env = agentEnv(cfg.agentEnv); let bin = cfg.bin, argv = args;
+        if (sandbox) { const w = wrap(cfg.bin, args, agentProfile({ cwd: o.cwd, readable: [settingsFile], env })); bin = w.bin; argv = w.args; env.DISABLE_AUTOUPDATER = '1'; }
+        const out = await this.#exec(bin, argv, o.cwd || this.store.home, timeoutMs, runId, env);
         let d; try { d = JSON.parse(out.stdout.trim().split('\n').filter(Boolean).pop()); } catch { d = { is_error: true, result: (out.stderr || out.stdout || 'No output').slice(-800) }; }
         const ms = Date.now() - t0, u = d.usage || {}; let cost = +d.total_cost_usd || 0;
         const estimated = !cost && (out.timedOut || out.code === null || out.signal); if (estimated) cost = +(ms / 60e3 * (EST_USD_PER_MIN[agent.model] ?? .2)).toFixed(4);

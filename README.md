@@ -104,9 +104,12 @@ The rest of this README writes `sentinel`.
    sentinel start
    ```
 
-   It prints a link like `http://127.0.0.1:7171/?token=...`. Open it in your browser. The link
-   contains your access token, so keep it private. Opening it once sets a cookie, after which
-   `http://127.0.0.1:7171/` works on its own in that browser.
+   It prints a link like `http://127.0.0.1:7171/?token=...&key=...`. Open it in your browser. The
+   link contains your access token and a sign-in key, so keep it private. Opening it sets cookies,
+   after which `http://127.0.0.1:7171/` works on its own in that browser. The sign-in key is new
+   every time HQ starts and is never written to disk: approving and changing settings work only in
+   a browser opened from the current link. A browser that only has the token (or an old link) can
+   look around and give orders, but not approve.
 
    Leave this terminal open. HQ stops when you press Ctrl+C. To run it all the time instead,
    see [docs/OPERATIONS.md](docs/OPERATIONS.md#running-it-always-on-with-launchd).
@@ -176,11 +179,12 @@ You are the final authority. These actions wait for you:
 
 ```sh
 sentinel approvals          # list what is waiting
-sentinel approve A-0003
 sentinel deny A-0003
 ```
 
-Or use HQ → **Approvals**.
+Approve in HQ → **Approvals**, in a browser opened from the link `sentinel start` printed. The
+CLI can list and deny, but not approve: it only has the token in `~/.sentinel/token`, and the
+token alone can't approve, so code an agent wrote can't approve its own merge either.
 
 Before you approve a merge:
 
@@ -220,7 +224,7 @@ still look around.
 | `sentinel order "<objective>"` | Give the Supreme Commander an order |
 | `sentinel status` | Halted or operational, autonomy, spend, mission counts, active missions |
 | `sentinel approvals` | List pending approvals |
-| `sentinel approve <A-id>` / `sentinel deny <A-id>` | Decide an approval |
+| `sentinel deny <A-id>` | Deny an approval (approving is done in HQ) |
 | `sentinel halt` / `sentinel resume` | Emergency stop and resume |
 | `sentinel install-envoy` | Install the council envoy skill into `~/.claude/skills/council-envoy/` |
 | `sentinel help` | Show the command list |
@@ -417,17 +421,30 @@ On top of that:
 - **Only Sentinel itself merges or reverts,** and only after your approval. It refuses if your
   checkout is dirty or on the wrong branch.
 - **HQ listens on 127.0.0.1 only** and needs the token (cookie or `x-sentinel-token` header).
-  POST requests from other web origins are refused.
+  POST requests from other web origins are refused. Approving, changing settings, and turning a
+  project's autonomy or test loopback on also need a browser session opened from the link
+  `sentinel start` printed (held only in HQ's memory).
+- **On macOS, untrusted code runs under `sandbox-exec`.** The test command (Sentinel's own runs)
+  gets no network at all (localhost included), can't read `~/.sentinel`, the envoy key, `~/.ssh`,
+  `~/.aws` and similar, and can write only in the folder it runs in and temp folders. Engineer and
+  tester sessions (which run the test command) and Agent Council runs get the same file rules and
+  no localhost, plus internet for the model and writes to Claude Code's own state; Claude Code's
+  settings, skills, plugins and hooks stay read-only. `sentinel doctor` probes the sandbox. A
+  project whose tests need their own local servers can set `testLoopback: true` (localhost except
+  HQ's port). Setting `sandbox: "off"` (HQ settings API) or `SENTINEL_SANDBOX=off` turns it off.
 - **Everything is logged** to `~/.sentinel/logs/audit.jsonl`, a hash-chained log. HQ → Audit log
   checks its integrity.
 
 What this does **not** protect against:
 
-- It is a set of Claude Code permission rules, **not an operating-system sandbox**. An engineer
-  allowed to run `node` or `python3` can run a script that does anything your user account can,
-  including network access and deleting files.
-- Your test command runs with your full permissions. Reconnaissance and commit watching run it
-  **in your own checkout**, not in a worktree.
+- **On Linux and other systems there is no OS sandbox.** The test command, and the sessions that
+  run it, can do anything your user account can, including reading `~/.sentinel/token` and using
+  the network. `sentinel start` and `sentinel doctor` warn about this. Approvals still need the
+  browser session, so the token alone can't approve a merge.
+- Inside the sandbox, sessions still have internet access (Claude Code needs it), so code an agent
+  wrote could send what it can read (the worktree) somewhere.
+- Reconnaissance and commit watching run the test command **in your own checkout**, not in a
+  worktree (sandboxed on macOS, with writes allowed in the checkout).
 - Council sessions may write under `<project>/.claude/council/` in your checkout.
 
 Keep backups of anything important (see [OPERATIONS.md](docs/OPERATIONS.md#backups)), and push
@@ -439,7 +456,8 @@ your work to GitHub as usual.
 |---|---|
 | `HQ is not running. Start it with: sentinel start` | Start HQ, or pass the same `--port` you started it with |
 | `ENOENT ... .sentinel/token` from a CLI command | HQ has never been started. Run `sentinel start` once. |
-| Browser shows "Open the link that `sentinel start` printed" | Open the full link with `?token=`. To get it again: `echo "http://127.0.0.1:7171/?token=$(cat ~/.sentinel/token)"` |
+| Browser shows "Open the link that `sentinel start` printed" | Open the full link. `echo "http://127.0.0.1:7171/?token=$(cat ~/.sentinel/token)"` gets you a view-only link; to approve, use the link with `&key=` from this start's output (restart HQ for a new one) |
+| "Approving needs the HQ app opened from the link..." | HQ restarted since you opened it, or you used a token-only link. Open the link the latest `sentinel start` printed. |
 | `EADDRINUSE` in the output of `sentinel start` | Another HQ is already running (maybe under launchd). Stop it, or use `--port`. |
 | `doctor`: `FAIL claude (Claude Code)` | Install Claude Code, or set `SENTINEL_CLAUDE_BIN` to its full path (`which claude`) |
 | Runs fail with `is Claude Code installed? Looked for "claude"` | Same fix. Under launchd, the PATH must include Claude Code's folder. |

@@ -13,6 +13,7 @@ Object.assign(process.env, { SENTINEL_HOME: path.join(tmp, 'home'), ECOSYSTEM_HO
 const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const gc = (cwd, msg) => { g(cwd, 'add', '-A'); g(cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', msg); };
 function repo(name, op = '-') { const d = path.join(tmp, name); fs.mkdirSync(d); fs.writeFileSync(path.join(d, 'math.js'), `export function add(a, b) {\n  return a ${op} b;\n}\n`); fs.writeFileSync(path.join(d, 'test.js'), "import { add } from './math.js';\nif (add(2, 3) !== 5) { console.error('add(2,3) should be 5, got ' + add(2, 3)); process.exit(1); }\nconsole.log('ok');\n"); fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node test.js' } })); g(d, 'init', '-q', '-b', 'main'); gc(d, 'init'); return d; }
+const { signIn } = await import('./session.js');
 const { boot } = await import('../src/app.js');
 let passes = 0, fails = 0;
 const ok = (name, cond, extra = '') => { if (cond) passes++; else fails++; console.log(`${cond ? 'PASS' : 'FAIL'} ${name}${cond ? '' : ' ' + extra}`); };
@@ -22,7 +23,7 @@ const calls = () => fs.existsSync(process.env.MOCK_LOG) ? fs.readFileSync(proces
 const notes = m => (m.history || []).map(h => h.note).join(' | ');
 const port = 7300 + Math.floor(Math.random() * 250);
 let o = boot({ port, schedule: false }); o.engine.retryDelayMs = 50;
-const api = async (m, p, b) => { const r = await fetch(`http://127.0.0.1:${port}${p}`, { method: m, headers: { 'x-sentinel-token': o.hq.token, 'content-type': 'application/json' }, body: b ? JSON.stringify(b) : undefined }); let j = {}; try { j = await r.json(); } catch { } return { status: r.status, ...(Array.isArray(j) ? { list: j } : j) }; };
+const api = async (m, p, b) => { const r = await fetch(`http://127.0.0.1:${port}${p}`, { method: m, headers: { 'x-sentinel-token': o.hq.token, 'content-type': 'application/json', cookie: await signIn(o.hq.url) }, body: b ? JSON.stringify(b) : undefined }); let j = {}; try { j = await r.json(); } catch { } return { status: r.status, ...(Array.isArray(j) ? { list: j } : j) }; };
 const M = id => o.store.find('missions', id);
 const done = id => until(() => M(id) && M(id).status !== 'active' && M(id));
 const mk = (objective, extra = {}) => { const m = o.cmd.createMission({ objective, project: 'red', department: 'swe', kind: 'code', acceptance: ['add(2,3) returns 5'], ...extra }); o.cmd.kick(); return m; };

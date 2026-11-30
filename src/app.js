@@ -9,6 +9,7 @@ import './intel.js';
 import { Liaison } from './liaison.js';
 import { Scheduler } from './scheduler.js';
 import { serve } from './server.js';
+import { configureSandbox } from './sandbox.js';
 
 // One HQ per Sentinel home: two would fork the audit chain and race on every file.
 function lock(home) {
@@ -46,6 +47,8 @@ export function boot({ port = 7171, schedule = true, home, shared } = {}) {
   try { store = new Store(home, shared); } catch (e) { try { fs.unlinkSync(lockFile); } catch { } throw e; }
   const c = store.get('config'); for (const [k, v] of Object.entries({ autonomy: 'assisted', autonomous: true, dailyBudgetUsd: 10, maxAgents: 2, maxMissions: 2, maxAutoMissionsPerDay: 2, jointReview: true })) if (!(k in c)) c[k] = v; store.touch('config');
   seedOrg(store);
+  // test commands, engineer/tester sessions and council runs are sandboxed on macOS (src/sandbox.js)
+  configureSandbox({ sentinelHome: store.home, sharedHome: store.shared, hqPort: port, mode: () => store.get('config').sandbox || 'auto' });
   const recovered = recover(store);
   const engine = new Engine(store); const cmd = new Command(store, engine); const liaison = new Liaison(store, engine, cmd); const scheduler = new Scheduler(store, cmd, liaison);
   const hq = serve({ store, engine, cmd, liaison, scheduler, port });

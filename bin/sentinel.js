@@ -44,13 +44,13 @@ const help = `Sentinel Command
   sentinel order "<objective>"        give the Supreme Commander an order
   sentinel status                     organization status
   sentinel approvals                  list approvals waiting for you
-  sentinel approve <A-id> | deny <A-id>
+  sentinel deny <A-id>                deny an approval (approving is done in the HQ app)
   sentinel halt | resume              emergency stop / resume
   sentinel install-envoy              install the Agent Council envoy skill into ~/.claude/skills
 `;
 try {
   if (!cmd || cmd === 'help' || cmd === '--help') console.log(help);
-  else if (cmd === 'start') { const { boot } = await import('../src/app.js'); let o; try { o = boot({ port }); } catch (e) { if (e.code === 'locked') { console.error(e.message); process.exit(1); } throw e; } console.log(`\nSentinel HQ is running.\nOpen: ${o.hq.url}\n(This link contains your access token. Keep it private.)\nStop with Ctrl+C. Emergency stop: sentinel halt\n`); }
+  else if (cmd === 'start') { const { boot } = await import('../src/app.js'); let o; try { o = boot({ port }); } catch (e) { if (e.code === 'locked') { console.error(e.message); process.exit(1); } throw e; } const { sandboxStatus } = await import('../src/sandbox.js'); const sb = sandboxStatus(); console.log(`\nSentinel HQ is running.\nOpen: ${o.hq.url}\n(This link contains your access token and a sign-in key that changes every start. Keep it private.\nApproving and changing settings work only in a browser opened from this link.)\n${sb.on ? 'Sandbox: on. Test commands, engineer sessions and council runs run under sandbox-exec.' : `WARNING: sandbox off (${sb.reason}). Test commands and the sessions that run them can read your files and use the network. Run: sentinel doctor`}\nStop with Ctrl+C. Emergency stop: sentinel halt\n`); }
   else if (cmd === 'doctor') {
     let failed = 0;
     const check = (name, f, warnOnly = false) => { try { const v = f(); console.log(`ok    ${name}${v ? ': ' + v : ''}`); } catch (e) { if (!warnOnly) failed++; console.log(`${warnOnly ? 'WARN' : 'FAIL'}  ${name}: ${e.message.split('\n')[0]}`); } };
@@ -61,13 +61,19 @@ try {
     check('python3 (live page for council sessions you run)', () => execFileSync('python3', ['--version'], { encoding: 'utf8' }).trim(), true);
     check('envoy skill', () => { const f = path.join(CLAUDE_DIR, 'skills', 'council-envoy', 'SKILL.md'); if (!fs.existsSync(f)) throw new Error('not installed. Run: sentinel install-envoy'); if (fs.readFileSync(f, 'utf8') !== fs.readFileSync(path.join(ROOT, 'skills', 'council-envoy', 'SKILL.md'), 'utf8')) throw new Error(`${f} is out of date. Run: sentinel install-envoy`); return f; });
     check('envoy signing key', () => { const f = path.join(SHARED, 'envoy.key'); if (!fs.existsSync(f)) throw new Error(`${f} is missing. Run: sentinel install-envoy (or start HQ once)`); const mode = fs.statSync(f).mode & 0o777; if (mode & 0o077) throw new Error(`${f} is readable by others (mode ${mode.toString(8)}). Run: chmod 600 ${f}`); return `${f} (mode 600)`; });
+    // the OS sandbox around test commands, engineer/tester sessions and council runs (src/sandbox.js)
+    { const { sandboxStatus, selfTest, configureSandbox } = await import('../src/sandbox.js'); const cfg = readJson(path.join(HOME, 'data', 'config.json')) || {}; configureSandbox({ sentinelHome: HOME, sharedHome: SHARED, mode: cfg.sandbox || 'auto' });
+      const sb = sandboxStatus();
+      if (!sb.on) check('sandbox', () => { throw new Error(`${sb.reason}. Test commands, engineer/tester sessions and council runs will run UNSANDBOXED: code the agents write can read your files (including ~/.sentinel/token) and use the network. Approving still needs the HQ browser sign-in.`); }, true);
+      else { check('sandbox', () => 'sandbox-exec (macOS)'); let claudeBin = process.env.SENTINEL_CLAUDE_BIN || cfg.claudeBin || 'claude'; for (const t of await selfTest({ claudeBin })) check(`sandbox: ${t.name}`, () => { if (!t.ok) throw new Error(t.detail); return t.detail; }); } }
     process.exitCode = failed ? 1 : 0;
   }
   else if (cmd === 'register') { const p = rest[0]; const r = await api('POST', '/api/projects', { path: p, testCommand: flag('test', ''), name: flag('name'), objective: flag('objective', '') }); console.log(`Registered ${r.id} (${r.path})${r.testCommand ? `, tests: ${r.testCommand}` : ', no test command (work can’t be auto-verified)'}`); }
   else if (cmd === 'order') { const r = await api('POST', '/api/order', { text: rest.join(' ') }); console.log(`Order ${r.accepted} sent to the Supreme Commander. Follow it in HQ → Command.`); }
   else if (cmd === 'status') { const s = await api('GET', '/api/state'); console.log(`${s.org.halted ? 'HALTED' : 'Operational'} · autonomy ${s.org.autonomy} · spent today $${s.org.spentToday} of $${s.org.budget}\nMissions: ${s.missions.counts.active} active, ${s.missions.counts.complete} complete (${s.missions.counts.verified} verified), ${s.missions.counts.failed} failed\nPersonnel: ${s.personnel.active} active, ${s.personnel.deployed} deployed\nApprovals waiting: ${s.approvals.length}`); for (const m of s.missions.active) console.log(`  ${m.id} [${m.stage}${m.waiting ? ', waiting: ' + m.waiting : ''}] ${m.objective}`); }
   else if (cmd === 'approvals') { const a = (await api('GET', '/api/approvals')).filter(x => x.status === 'pending'); if (!a.length) console.log('Nothing waiting.'); for (const x of a) console.log(`${x.id} ${x.action}: ${x.detail}`); }
-  else if (cmd === 'approve' || cmd === 'deny') { const r = await api('POST', `/api/approvals/${rest[0]}`, { approve: cmd === 'approve' }); console.log(`${r.approval.id} ${r.approval.status}`); }
+  else if (cmd === 'approve') { console.error('Approve in the HQ app, in a browser opened from the link `sentinel start` printed. The CLI only has the access token, and the token alone can\'t approve: that is what stops code an agent wrote from approving its own merge.'); process.exitCode = 1; }
+  else if (cmd === 'deny') { const r = await api('POST', `/api/approvals/${rest[0]}`, { approve: false }); console.log(`${r.approval.id} ${r.approval.status}`); }
   else if (cmd === 'halt' || cmd === 'resume') { await api('POST', '/api/' + cmd); console.log(cmd === 'halt' ? 'Halted. All running agents were stopped.' : 'Resumed.'); }
   else if (cmd === 'install-envoy') { const dst = path.join(CLAUDE_DIR, 'skills', 'council-envoy'); fs.mkdirSync(dst, { recursive: true }); fs.copyFileSync(path.join(ROOT, 'skills', 'council-envoy', 'SKILL.md'), path.join(dst, 'SKILL.md')); const { ensureEnvoyKey, envoyKeyFile } = await import('../src/liaison.js'); ensureEnvoyKey(SHARED); console.log(`Installed the council envoy skill to ${dst}.\nIts signing key is ${envoyKeyFile(SHARED)} (mode 600; keep it private).\nThe Agent Council (and you, in Claude Code) can now send signed findings to Sentinel.`); }
   else { console.log(help); process.exitCode = 1; }

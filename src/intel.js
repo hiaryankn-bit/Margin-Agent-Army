@@ -11,7 +11,7 @@ const P = Command.prototype;
 P.recon = async function (pid, trigger = 'schedule') {
   const pj = this.project(pid); if (!pj) throw new Error('Unknown project ' + pid);
   const facts = projectFacts(pj); let tests = null;
-  if (pj.testCommand) { const t = await runCommand(pj.path, pj.testCommand, (pj.testTimeoutMin || 15) * 60e3); tests = { ok: t.ok, code: t.code, tail: t.tail.slice(-1500) }; pj.lastTests = { ...tests, at: Date.now(), head: facts.head }; this.store.touch('projects'); }
+  if (pj.testCommand) { const t = await runCommand(pj.path, pj.testCommand, (pj.testTimeoutMin || 15) * 60e3, 4000, { loopback: !!pj.testLoopback }); tests = { ok: t.ok, code: t.code, tail: t.tail.slice(-1500) }; pj.lastTests = { ...tests, at: Date.now(), head: facts.head }; this.store.touch('projects'); }
   const known = this.store.get('proposals').filter(p => p.project === pid).slice(-40).map(p => `- [${p.status}] ${p.problem}`).join('\n');
   const done = this.store.get('missions').filter(m => m.project === pid).slice(-20).map(m => `- [${m.status}] ${m.objective}`).join('\n');
   const I = this.P('COL-INT');
@@ -90,7 +90,7 @@ P.testWatch = async function () {
   for (const pj of this.projects()) {
     if (!pj.testCommand || !pj.watch || this.engine.halted) continue; const facts = { head: head(pj.path) };
     if (!facts.head || (pj.lastTests && pj.lastTests.head === facts.head.slice(0, 10))) continue;
-    const t = await runCommand(pj.path, pj.testCommand, (pj.testTimeoutMin || 15) * 60e3); const live = this.project(pj.id) || pj; const was = live.lastTests; live.lastTests = { ok: t.ok, code: t.code, tail: t.tail.slice(-1500), at: Date.now(), head: facts.head.slice(0, 10) }; this.store.touch('projects');
+    const t = await runCommand(pj.path, pj.testCommand, (pj.testTimeoutMin || 15) * 60e3, 4000, { loopback: !!pj.testLoopback }); const live = this.project(pj.id) || pj; const was = live.lastTests; live.lastTests = { ok: t.ok, code: t.code, tail: t.tail.slice(-1500), at: Date.now(), head: facts.head.slice(0, 10) }; this.store.touch('projects');
     this.store.audit('CPT-QA', 'tests.watch', { project: pj.id, exit: t.code });
     if (!t.ok && (!was || was.ok)) { this.send('CPT-QA', 'COL-QA', 'escalation', `${pj.name}: tests started failing`, t.tail.slice(-1500)); this.createMission({ objective: `Fix failing tests in ${pj.name} after commit ${facts.head.slice(0, 8)}`, description: `The test command \`${pj.testCommand}\` passed before and now fails.\n${t.tail.slice(-1500)}`, project: pj.id, department: 'qa', kind: 'code', acceptance: [`\`${pj.testCommand}\` passes`, 'The fix addresses the cause, not the test'], priority: 'P1', risk: 'low', origin: 'event' }); this.kick(); }
   }

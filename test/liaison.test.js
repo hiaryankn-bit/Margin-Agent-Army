@@ -16,6 +16,7 @@ const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8' }).trim(
 function repo(name) { const d = path.join(tmp, name); fs.mkdirSync(d); fs.writeFileSync(path.join(d, 'math.js'), 'export function add(a, b) {\n  return a - b;\n}\n'); fs.writeFileSync(path.join(d, 'test.js'), "import { add } from './math.js';\nif (add(2, 3) !== 5) process.exit(1);\nconsole.log('ok');\n"); fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node test.js' } })); g(d, 'init', '-q', '-b', 'main'); g(d, '-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '.'); g(d, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init'); return d; }
 // fingerprint of every file (path, size, mtime, content hash) under a folder
 function snapshot(dir) { const out = {}; const walk = d => { let ents = []; try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return; } for (const e of ents) { const p = path.join(d, e.name); if (e.isDirectory()) { if (e.name !== '.git') walk(p); } else { const st = fs.statSync(p); out[path.relative(dir, p)] = `${st.size}:${st.mtimeMs}:${crypto.createHash('sha1').update(fs.readFileSync(p)).digest('hex')}`; } } }; walk(dir); return JSON.stringify(out); }
+const { signIn } = await import('./session.js');
 const { boot } = await import('../src/app.js');
 const { signMessage, mutateShared } = await import('../src/liaison.js');
 const port = 7900 + Math.floor(Math.random() * 300);
@@ -24,7 +25,7 @@ o.store.get('config').jointReview = false; o.store.touch('config');
 let fails = 0, passes = 0;
 const ok = (name, cond, extra = '') => { if (cond) passes++; else fails++; console.log(`${cond ? 'PASS' : 'FAIL'} ${name}${cond ? '' : ' ' + (typeof extra === 'string' ? extra : JSON.stringify(extra)).slice(0, 900)}`); };
 const until = async (fn, ms = 20000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await fn(); if (v) return v; await new Promise(r => setTimeout(r, 100)); } return null; };
-const api = async (m, p, b) => { const r = await fetch(`http://127.0.0.1:${port}${p}`, { method: m, headers: { 'x-sentinel-token': o.hq.token, 'content-type': 'application/json' }, body: b ? JSON.stringify(b) : undefined }); return { status: r.status, ...(await r.json()) }; };
+const api = async (m, p, b) => { const r = await fetch(`http://127.0.0.1:${port}${p}`, { method: m, headers: { 'x-sentinel-token': o.hq.token, 'content-type': 'application/json', cookie: await signIn(o.hq.url) }, body: b ? JSON.stringify(b) : undefined }); return { status: r.status, ...(await r.json()) }; };
 const councilCalls = () => { try { return fs.readFileSync(process.env.MOCK_COUNCIL_LOG, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)); } catch { return []; } };
 const KEY = fs.readFileSync(path.join(ECO, 'envoy.key'), 'utf8').trim();
 let seq = 0;
@@ -57,6 +58,18 @@ try {
   ok('never uses --auto (it would implement and merge)', !councilCalls().some(c => c.flag === '--auto'));
   ok('council runs in a read-only worktree, not the user checkout', call.cwd && call.cwd.startsWith(path.join(tmp, 'home', 'workspaces')) && call.cwd !== d1 && !(fs.statSync(path.join(call.cwd, 'math.js')).mode & 0o222), call.cwd);
   ok("user's checkout untouched by the council run", snapshot(d1) === userTreeBefore);
+  // on macOS the council session runs under sandbox-exec (faked here: Linux has no Seatbelt)
+  {
+    const sbx = await import('../src/sandbox.js'); const log = path.join(tmp, 'sbx.jsonl'); process.env.MOCK_SBX_LOG = log;
+    sbx.configureSandbox({ platform: 'darwin', exec: path.join(here, 'fake-sandbox-exec.js'), exists: () => true });
+    const rs = await L.requestCouncil({ topic: 'Is the arithmetic module tested enough?', project: 'alpha', mode: 'quick', reason: 'sandbox test' });
+    const as = await until(() => { const r = req(rs.id); return r && ['answered', 'failed'].includes(r.status) && r; });
+    sbx.configureSandbox({ platform: process.platform, exec: sbx.SANDBOX_EXEC, exists: f => fs.existsSync(f) }); delete process.env.MOCK_SBX_LOG;
+    const sl = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)) : []; const c = councilCalls().pop() || {};
+    ok('council session runs under the agent sandbox profile', as && as.status === 'answered' && sl.length === 1 && sl[0].bin === process.env.SENTINEL_CLAUDE_BIN && sl[0].profile.includes('(deny network-outbound (remote ip "localhost:*"))') && sl[0].profile.includes(JSON.stringify(sbx.canonical(path.join(ECO, 'envoy.key')))) && sl[0].profile.includes(JSON.stringify(sbx.canonical(c.cwd || '/nonexistent'))), { as: as && as.status, sl: sl.length });
+    ok("Claude Code's own sandbox is turned off inside it (it can't nest)", sl[0] && sl[0].args.includes('--settings') && sl[0].args[sl[0].args.indexOf('--settings') + 1] === '{"sandbox":{"enabled":false}}');
+    ok('the request records that it ran sandboxed', (req(rs.id).history || []).some(h => h.sandboxed === true) || req(rs.id).sandboxed === true, req(rs.id));
+  }
   ok('picked the new session folder by the plugin layout', a1 && a1.response.session && /sessions\/how-should-arithmetic-helpers-be-structu-\d{8}-\d{4}$/.test(a1.response.session) && a1.response.session.startsWith(call.cwd), a1 && a1.response.session);
   ok('answer carries the design sketch and file list', a1 && /Design Sketch/.test(a1.response.summary) && a1.response.files.includes('design-sketch.md') && a1.response.files.includes('deliberation/round1/architect.md'), a1 && a1.response.files);
   const sessDir = a1.response.session; const sessBefore = snapshot(path.dirname(path.dirname(sessDir)));

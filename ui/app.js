@@ -27,8 +27,9 @@ const sha = s => String(s || '').slice(0, 8);
 const cap = s => String(s || '').charAt(0).toUpperCase() + String(s || '').slice(1);
 const debounce = (f, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => f(...a), ms); }; };
 
-let TOKEN = null;
-async function session() { if (TOKEN) return TOKEN; const r = await fetch('/api/session', { headers: { accept: 'application/json' } }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || `Error ${r.status}`); TOKEN = j.token; return TOKEN; }
+let TOKEN = null, SIGNED = null;
+// signedIn: this browser opened the link `sentinel start` printed this time (needed to approve or change settings)
+async function session() { if (TOKEN) return TOKEN; const r = await fetch('/api/session', { headers: { accept: 'application/json' } }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || `Error ${r.status}`); TOKEN = j.token; SIGNED = !!j.signedIn; return TOKEN; }
 async function api(method, url, body) {
   const headers = { accept: 'application/json' };
   if (method !== 'GET') { headers['content-type'] = 'application/json'; headers['x-sentinel-token'] = await session(); }
@@ -597,4 +598,4 @@ function schedule(ms) { clearTimeout(rt); rt = setTimeout(() => render(), ms); }
 // relative times and elapsed counters tick from real timestamps
 setInterval(() => { for (const el of $$('[data-since]')) el.textContent = elapsed(+el.dataset.since); }, 1000);
 setInterval(() => { for (const el of $$('time[data-t]')) el.textContent = ago(+el.dataset.t); }, 30000);
-render({ focus: false }).then(connect);
+render({ focus: false }).then(connect).then(() => session()).then(() => { if (SIGNED === false) toast('View only: to approve or change settings, open the link `sentinel start` printed this time.', true); }).catch(() => { });

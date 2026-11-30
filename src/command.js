@@ -175,7 +175,7 @@ export class Command {
     if (m.kind === 'code') {
       if (!ws.isRepo(pj.path)) return this.fail(m, `${pj.path} is not a git repository, so Sentinel can't create an isolated workspace.`);
       const w = ws.createWorktree(this.store, pj, m.id); Object.assign(m, { worktree: w.path, branch: w.branch, baseSha: w.baseSha, base: w.base });
-      if (pj.testCommand) { const b = await ws.runCommand(w.path, pj.testCommand, (pj.testTimeoutMin || 15) * 60e3); if (!this.alive(m)) return; m.results.baseline = { ok: b.ok, code: b.code, ms: b.ms, tail: b.tail.slice(-1500) }; }
+      if (pj.testCommand) { const b = await ws.runCommand(w.path, pj.testCommand, (pj.testTimeoutMin || 15) * 60e3, 4000, { loopback: !!pj.testLoopback }); if (!this.alive(m)) return; m.results.baseline = { ok: b.ok, code: b.code, ms: b.ms, tail: b.tail.slice(-1500) }; }
       this.setStage(m, 'execution', m.captain, `Workspace ${w.branch} created from ${w.base} @ ${w.baseSha.slice(0, 8)}${m.results.baseline ? `; baseline tests ${m.results.baseline.ok ? 'pass' : 'FAIL before any change'}` : ''}`);
     } else this.setStage(m, 'execution', m.captain, 'Research tasks assigned');
   }
@@ -211,10 +211,10 @@ export class Command {
   async test(m) {
     const pj = this.project(m.project);
     if (!pj.testCommand) { m.results.tests = { ran: false, note: 'No test command registered for this project, so the change cannot be verified automatically.' }; this.setStage(m, 'review', 'COL-QA', m.results.tests.note); return; }
-    const t = await ws.runCommand(m.worktree, pj.testCommand, (pj.testTimeoutMin || 15) * 60e3); if (!this.alive(m)) return;
+    const t = await ws.runCommand(m.worktree, pj.testCommand, (pj.testTimeoutMin || 15) * 60e3, 4000, { loopback: !!pj.testLoopback }); if (!this.alive(m)) return;
     const pre = m.results.baseline?.ok === false, target = this.targetsTests(m);
-    m.results.tests = { ran: true, ok: t.ok, code: t.code, ms: t.ms, tail: t.tail.slice(-3000), baselineOk: m.results.baseline?.ok, targetsTests: target };
-    this.store.audit('sentinel', 'tests.run', { mission: m.id, cmd: pj.testCommand, exit: t.code });
+    m.results.tests = { ran: true, ok: t.ok, code: t.code, ms: t.ms, sandboxed: t.sandboxed, tail: t.tail.slice(-3000), baselineOk: m.results.baseline?.ok, targetsTests: target };
+    this.store.audit('sentinel', 'tests.run', { mission: m.id, cmd: pj.testCommand, exit: t.code, sandboxed: t.sandboxed });
     // Failing tests go back to engineering, unless they already failed before the change AND fixing them
     // is not what this mission is for. A mission whose purpose is to make the tests pass can't hide behind
     // a failing baseline: the baseline failing is the very thing it has to fix.
