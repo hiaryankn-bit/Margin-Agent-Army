@@ -6,10 +6,9 @@ Repos: Sentinel is this repo (hiaryankn-bit/Margin-Agent-Army). Margin is hiarya
 
 ## To do
 
-- [ ] Sentinel (security, do first): the registered test command runs code the engineer agents wrote, as Aryan's user, with network access. That code could read ~/.sentinel/token and approve its own merge through HQ. On macOS, run test commands (and Council runs) under `sandbox-exec` with a profile that denies network (including localhost) and reads of ~/.sentinel, ~/.agent-ecosystem/envoy.key, ~/.ssh and ~/.aws, and allows writes only inside the worktree and temp dirs. Fall back to running unsandboxed with a clear warning in `sentinel doctor` on other systems. Also make approval POSTs require a per-browser-session secret held only in HQ's memory, not derivable from the token file. Add tests.
-- [ ] Sentinel: refresh README.md, docs/ARCHITECTURE.md and docs/OPERATIONS.md so they describe the current code (permission profiles, verification, merges, locked shared files, signed inbox, HQ security, new routes, test suites). Remove the "Docs update pending" banner. Rewrite Known gaps to list only what is still true.
+- [ ] Sentinel: refresh README.md, docs/ARCHITECTURE.md and docs/OPERATIONS.md so they describe the current code (permission profiles, verification, merges, locked shared files, signed inbox, HQ security, new routes, test suites). Remove the "Docs update pending" banner. Rewrite Known gaps to list only what is still true. Include the macOS sandbox (src/sandbox.js, `testLoopback`, `sandbox: off`) and the HQ sign-in key / browser session that approvals and settings need (the launchd section must say where the start link ends up).
 - [ ] Margin: degrees mode in the workspace. d/dx sin x should be (π/180)·cos x when degrees are on (and likewise for cos and tan). Add tests.
-- [ ] Sentinel: CLI commands for settings, cancel, retry, rollback and viewing/verifying the audit log (today these are HQ only).
+- [ ] Sentinel: CLI commands for settings, cancel, retry, rollback and viewing/verifying the audit log (today these are HQ only). Note: changing settings needs the HQ browser session, so a CLI settings command can only make changes that tighten things (or must point to HQ).
 - [ ] Sentinel: ship a launchd plist (deploy/com.sentinel.hq.plist) and scripts/install-mac.sh matching docs/OPERATIONS.md.
 - [ ] Margin: parse nested absolute values like `|2|x||`, and treat "1 m in" with no target unit as an error instead of metres × inches.
 - [ ] Sentinel: store orders in their own `orders` collection instead of `meta.orders`.
@@ -19,7 +18,9 @@ Repos: Sentinel is this repo (hiaryankn-bit/Margin-Agent-Army). Margin is hiarya
 ## Needs Aryan's Mac (not for the daily task)
 
 - Run Sentinel against the real Claude Code CLI: `sentinel doctor`, then one small order on a test project.
+- Check the macOS sandbox for real: `sentinel doctor` must show every `sandbox:` probe ok (token unreadable, home not writable, localhost blocked, Claude Code starts). Then watch one engineer run and one council run finish under it; if Claude Code fails inside the sandbox, set `sandbox: off` and note what it tried to touch.
 - Try Learn mode in Margin with a real API key.
 
 ## Done
 
+- [x] 2026-11-30 Sentinel security: macOS sandbox-exec profiles for test commands (no network, no secret reads, writes only in worktree/temp) and for engineer/tester and council sessions (no secrets, no localhost, Claude config read-only); unsandboxed elsewhere with warnings in `start` and `doctor` (doctor probes the sandbox on a Mac); approvals, settings and loosening a project need an in-memory HQ browser session from the start link's sign-in key. New tests in unit, run and liaison suites.
