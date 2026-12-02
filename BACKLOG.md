@@ -6,7 +6,6 @@ Repos: Sentinel is this repo (hiaryankn-bit/Margin-Agent-Army). Margin is hiarya
 
 ## To do
 
-- [ ] Margin: degrees mode in the workspace. d/dx sin x should be (π/180)·cos x when degrees are on (and likewise for cos and tan). Add tests.
 - [ ] Sentinel: CLI commands for settings, cancel, retry, rollback and viewing/verifying the audit log (today these are HQ only). Note: changing settings needs the HQ browser session, so a CLI settings command can only make changes that tighten things (or must point to HQ).
 - [ ] Sentinel: ship a launchd plist (deploy/com.sentinel.hq.plist) and scripts/install-mac.sh matching docs/OPERATIONS.md.
 - [ ] Margin: parse nested absolute values like `|2|x||`, and treat "1 m in" with no target unit as an error instead of metres × inches.
@@ -22,5 +21,6 @@ Repos: Sentinel is this repo (hiaryankn-bit/Margin-Agent-Army). Margin is hiarya
 
 ## Done
 
+- [x] 2026-12-02 Margin workspace degrees mode: derivatives of sin, cos, tan, sec, csc, cot get the π/180 chain factor (inverse trig gets 180/π), merged with any coefficient (d/dx 3cos(4x) → −π/15·sin(4x)); step checker follows it; radians unchanged. New source/test_mathx.js (375 checks, runs in CI). APP_VER 2026.12.02.2.
 - [x] 2026-12-01 Sentinel docs: README, docs/ARCHITECTURE.md and docs/OPERATIONS.md rewritten against the current code (profiles, verification, merges, council approval, locked shared files, signed inbox, HQ sign-in session, sandbox, routes, config, test suites); banner removed; known gaps trimmed to what is still true; launchd section says the sign-in link lands in hq.out.log.
 - [x] 2026-11-30 Sentinel security: macOS sandbox-exec profiles for test commands (no network, no secret reads, writes only in worktree/temp) and for engineer/tester and council sessions (no secrets, no localhost, Claude config read-only); unsandboxed elsewhere with warnings in `start` and `doctor` (doctor probes the sandbox on a Mac); approvals, settings and loosening a project need an in-memory HQ browser session from the start link's sign-in key. New tests in unit, run and liaison suites.
