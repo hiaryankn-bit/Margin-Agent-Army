@@ -124,7 +124,7 @@ The rest of this README writes `sentinel`.
    - `token` is your access token (also in `~/.sentinel/token`). Opening the link sets a cookie, after
      which `http://127.0.0.1:7171/` works on its own in that browser for a year.
    - `key` is a sign-in key that exists only in HQ's memory and changes every time HQ starts. It
-     opens a browser session (a second cookie that ends when HQ stops). **Approving, changing
+     opens a browser session (a second cookie that ends when HQ stops). **Approving, loosening
      settings, turning a project's autonomy back on, and letting a project's tests use localhost
      need that session.** A browser with only the token (or a link from an earlier start) can look
      around, give orders and deny approvals, but HQ tells it it is view-only for those actions.
@@ -274,6 +274,12 @@ restart until you resume. HQ itself keeps running, so you can still look around.
 | `sentinel approvals` | List pending approvals |
 | `sentinel deny <A-id>` | Deny an approval |
 | `sentinel approve` | Refuses and explains: approving is done in HQ |
+| `sentinel cancel <M-id> [--reason "..."]` | Cancel an active mission. Its running agents are stopped. |
+| `sentinel retry <M-id>` | Retry a failed or cancelled mission from the stage where it stopped |
+| `sentinel rollback <M-id>` | Ask to revert a merged mission. This files a `rollback` approval: approve it in HQ, or `sentinel deny` it. |
+| `sentinel settings` | Show the settings |
+| `sentinel settings key=value ...` | Tighten settings (see below). Loosening them needs HQ → Settings. |
+| `sentinel audit [--limit 30] [--verify]` | The latest audit log entries, oldest first, and the hash-chain check. Reads `~/.sentinel/logs` directly, so it works without HQ. Exits 1 if the log is broken. |
 | `sentinel halt` / `sentinel resume` | Emergency stop and resume |
 | `sentinel install-envoy` | Install the council envoy skill and create the signing key |
 | `sentinel help` | Show the command list |
@@ -281,10 +287,18 @@ restart until you resume. HQ itself keeps running, so you can still look around.
 Every command except `start`, `doctor`, `install-envoy` and `help` talks to a running HQ. It
 reads the token from `~/.sentinel/token` and sends it in the `x-sentinel-token` header.
 
-Some things exist only in HQ (or its HTTP API) today: settings (autonomy, budget, limits, sandbox),
-cancel, retry and rollback on a mission, accepting or rejecting proposals, personnel changes, and
-the audit log. Changing settings needs the browser session. CLI commands for these are on the
-backlog.
+`sentinel settings key=value` can only tighten, because the CLI has just the token: it may lower
+`dailyBudgetUsd` (but not to 0, which means no limit), `maxAgents`, `maxMissions`,
+`maxAutoMissionsPerDay` and `agentTimeoutMin`; lower `autonomy` (full → assisted → manual); set
+`autonomous=false`, `jointReview=true` or `sandbox=auto`. Anything else, including moving
+`reconHour` or `briefingHour`, needs HQ → Settings in a browser opened from the start link.
+For example:
+
+```sh
+sentinel settings maxAgents=1 dailyBudgetUsd=3 autonomy=manual
+```
+
+Accepting or rejecting proposals and personnel changes exist only in HQ (or its HTTP API).
 
 Environment variables:
 
@@ -507,7 +521,7 @@ On top of that:
   It refuses if your checkout is dirty, on the wrong branch, or the dry run shows a conflict.
 - **HQ listens on 127.0.0.1 only.** Every `/api/` call needs the token (cookie or
   `x-sentinel-token` header) and every POST needs the header itself, a JSON body and, from a
-  browser, HQ's own origin. Approving, changing settings, turning a project's autonomy back on and
+  browser, HQ's own origin. Approving, loosening settings, turning a project's autonomy back on and
   letting its tests use localhost also need the browser session from the sign-in key, which is
   never written to disk.
 - **On macOS, untrusted code runs under `sandbox-exec`.** The test command (Sentinel's own runs)

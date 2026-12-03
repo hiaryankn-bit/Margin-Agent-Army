@@ -611,9 +611,13 @@ Nothing runs while the Mac is asleep. Jobs catch up on the next tick after it wa
 
 ## Configuration
 
-`~/.sentinel/data/config.json`. `POST /api/config` (HQ → Settings) needs the browser session and
-accepts only the keys marked "API", only within range; every value is validated before anything
-changes. Changes are audited.
+`~/.sentinel/data/config.json`. `POST /api/config` (HQ → Settings, `sentinel settings`) accepts
+only the keys marked "API", only within range; every value is validated before anything changes.
+With the token alone (no browser session) it accepts a change only if every key in it tightens
+(`loosening()` in `src/server.js`): a lower `dailyBudgetUsd` above 0, lower `maxAgents`,
+`maxMissions`, `maxAutoMissionsPerDay` or `agentTimeoutMin`, lower `autonomy`,
+`autonomous: false`, `jointReview: true`, `sandbox: "auto"`. Schedule hours always need the
+session. Changes are audited; token-only ones with `via: "token, tightening only"`.
 
 | Key | Default | API range | Used by |
 |---|---|---|---|
@@ -658,7 +662,7 @@ code.
   the start link as `&key=`. Opening `/?token=…&key=…` also sets the `ss` cookie (HttpOnly,
   SameSite=Strict, no expiry: ends with the browser or HQ). At most 16 sessions; audited as
   `hq.signin`. A key from an earlier start is refused. These need a session: approving
-  (`POST /api/approvals/:id` with `approve: true`), `POST /api/config`, registering a project with
+  (`POST /api/approvals/:id` with `approve: true`), `POST /api/config` unless every change tightens, registering a project with
   `testLoopback: true`, and changing a project's `autonomy` from false to true or `testLoopback`
   from false to true. Denying, orders, halts and everything else work with the token alone.
 

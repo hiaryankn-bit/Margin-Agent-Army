@@ -44,6 +44,23 @@ const num = (v, name, lo, hi) => { if (typeof v !== 'number' || !Number.isFinite
 const clampInt = (v, lo, hi, def) => { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : def; };
 const safeEq = (a, b) => { const x = Buffer.from(String(a || '')), y = Buffer.from(String(b || '')); return x.length === y.length && crypto.timingSafeEqual(x, y); };
 const cookies = req => { const out = {}; for (const part of (req.headers.cookie || '').split(';')) { const i = part.indexOf('='); if (i > 0) out[part.slice(0, i).trim()] = part.slice(i + 1).trim(); } return out; };
+// Settings the access token alone may change: only changes that make Sentinel do less, more slowly,
+// more carefully or more cheaply (`sentinel settings` uses this). Anything else, including a change
+// that only moves a schedule, needs the HQ browser session. Current values use the same defaults as
+// the engine, scheduler and app. Returns the names in the patch that do NOT tighten.
+const AUTONOMY = ['manual', 'assisted', 'full'];
+const TIGHTEN = {
+  sandbox: v => v === 'auto',
+  autonomy: (v, c) => AUTONOMY.indexOf(v) <= AUTONOMY.indexOf(c.autonomy || 'assisted'),
+  autonomous: v => v === false,
+  jointReview: v => v === true, // more independent review of finished work
+  dailyBudgetUsd: (v, c) => { const cur = c.dailyBudgetUsd ?? 10; return v > 0 && (cur <= 0 || v <= cur); }, // 0 means no limit
+  maxAgents: (v, c) => v <= (c.maxAgents || 2),
+  maxMissions: (v, c) => v <= (c.maxMissions || 2),
+  maxAutoMissionsPerDay: (v, c) => v <= (c.maxAutoMissionsPerDay ?? 2),
+  agentTimeoutMin: (v, c) => v <= (c.agentTimeoutMin || 25),
+};
+export const loosening = (patch, config) => Object.keys(patch).filter(k => !(TIGHTEN[k] && TIGHTEN[k](patch[k], config || {})));
 // keyword search with a recency tie-break, used for memory and knowledge search
 function search(items, q, text = m => m.text) {
   const qs = String(q || '').trim().toLowerCase(); if (!qs) return items.slice().sort((a, b) => (b.at || 0) - (a.at || 0));
@@ -318,14 +335,15 @@ export function serve({ store, engine, cmd, liaison, scheduler, port = 7171 }) {
     'POST /api/resume': () => { if (engine.halted) { engine.resume('USER'); cmd.kick(); } return { halted: false }; },
     'GET /api/config': () => ({ ...store.get('config'), schedule: scheduler.cfg() }),
     'POST /api/config': (_, b, __, req) => {
-      needSession(req, 'Changing settings');
       const allowed = { sandbox: v => SANDBOX_MODES.includes(v) ? v : bad(`Sandbox must be ${SANDBOX_MODES.join(' or ')}`), autonomy: v => ['manual', 'assisted', 'full'].includes(v) ? v : bad('Autonomy must be manual, assisted or full'), autonomous: v => bool(v, 'Scheduled operations'), jointReview: v => bool(v, 'Joint review'),
         dailyBudgetUsd: v => num(v, 'Daily budget', 0, 500), maxAgents: v => int(v, 'Agents at once', 1, 8), maxMissions: v => int(v, 'Missions at once', 1, 6), maxAutoMissionsPerDay: v => int(v, 'Automatic missions per day', 0, 20),
         reconHour: v => int(v, 'Reconnaissance hour', 0, 23), briefingHour: v => int(v, 'Briefing hour', 0, 23), agentTimeoutMin: v => int(v, 'Engineer time limit', 2, 120) };
       const unknown = Object.keys(b).filter(k => !allowed[k]); if (unknown.length) bad(`Unknown setting: ${unknown.join(', ')}`);
       const patch = {}; for (const [k, v] of Object.entries(b)) patch[k] = allowed[k](v); // validate everything before changing anything
       if (!Object.keys(patch).length) bad('Nothing to change');
-      const c = store.get('config'); Object.assign(c, patch); store.touch('config'); store.audit('USER', 'config.update', patch); return { ...c, schedule: scheduler.cfg() };
+      const c = store.get('config'); const session = signedIn(req);
+      if (!session) { const loose = loosening(patch, c); if (loose.length) needSession(req, `Changing ${loose.join(', ')} this way`); }
+      Object.assign(c, patch); store.touch('config'); store.audit('USER', 'config.update', session ? patch : { ...patch, via: 'token, tightening only' }); return { ...c, schedule: scheduler.cfg() };
     },
   };
 

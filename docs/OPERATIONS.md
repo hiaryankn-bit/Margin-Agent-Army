@@ -313,8 +313,13 @@ grep '"approval\.' ~/.sentinel/logs/audit.jsonl | tail      # every approval dec
 grep '"hq.signin"' ~/.sentinel/logs/audit.jsonl | tail      # every browser sign-in
 ```
 
-**Verify it yourself**, without HQ running (with HQ running, a write between reading the log and
-the head file can give a false alarm):
+`sentinel audit` prints the latest entries (`--limit N`) and the result of the same check;
+`sentinel audit --verify` prints only the check and exits 1 if the log is broken, so it fits in a
+script. It reads the files directly (head file first, so a write by a running HQ can't give a
+false alarm) and works whether or not HQ is running.
+
+**Verify it yourself**, without Sentinel's code, and without HQ running (with HQ running, a write
+between reading the log and the head file can give a false alarm):
 
 ```sh
 node -e '

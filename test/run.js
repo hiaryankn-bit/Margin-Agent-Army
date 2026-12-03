@@ -22,6 +22,9 @@ const bare = async (m, p, b, cookie) => { const r = await fetch(`http://127.0.0.
 const ok = (name, cond, extra = '') => { if (cond) passes++; else fails++; console.log(`${cond ? 'PASS' : 'FAIL'} ${name}${cond ? '' : ' ' + extra}`); };
 const until = async (fn, ms = 20000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await fn(); if (v) return v; await new Promise(r => setTimeout(r, 150)); } return null; };
 const mission = id => o.store.find('missions', id);
+// the real CLI against this HQ (async: HQ runs in this process, so a blocking exec would deadlock it)
+const { execFile } = await import('node:child_process');
+const cli = (...a) => new Promise(res => execFile(process.execPath, [path.join(here, '..', 'bin', 'sentinel.js'), ...a, '--port', String(port)], { encoding: 'utf8' }, (e, out, err) => res({ code: e ? (typeof e.code === 'number' ? e.code : 1) : 0, out: out + err })));
 try {
   // ---- phase 1: organization ----
   const ppl = o.store.get('personnel');
@@ -41,6 +44,19 @@ try {
     ok('settings: refused with the token alone', (await bare('POST', '/api/config', { autonomy: 'full' })).status === 403 && o.store.get('config').autonomy !== 'full');
     ok('settings: refused with a made-up session cookie', (await bare('POST', '/api/config', { autonomy: 'full' }, 'ss=forged-session-value-forged-session')).status === 403);
     ok('settings: sandbox accepts auto or off from a signed-in browser', (await api('POST', '/api/config', { sandbox: 'off' })).sandbox === 'off' && (await api('POST', '/api/config', { sandbox: 'auto' })).sandbox === 'auto' && (await api('POST', '/api/config', { sandbox: 'maybe' })).status === 400);
+    // the token alone may tighten settings, never loosen them
+    const cf = () => o.store.get('config');
+    ok('settings with the token alone: lowering limits works and is audited as tightening only', (await bare('POST', '/api/config', { maxAgents: 1, dailyBudgetUsd: 5 })).maxAgents === 1 && cf().dailyBudgetUsd === 5 && /tightening only/.test(JSON.stringify(o.store.readAudit(1)[0].detail)));
+    ok('settings with the token alone: raising them back is refused and changes nothing', (await bare('POST', '/api/config', { maxAgents: 1, dailyBudgetUsd: 50 })).status === 403 && cf().dailyBudgetUsd === 5);
+    ok('settings with the token alone: no budget limit (0), sandbox off, schedule hours are refused', (await bare('POST', '/api/config', { dailyBudgetUsd: 0 })).status === 403 && (await bare('POST', '/api/config', { sandbox: 'off' })).status === 403 && (await bare('POST', '/api/config', { reconHour: 3 })).status === 403 && cf().dailyBudgetUsd === 5);
+    let cl = await cli('settings', 'autonomy=manual', 'autonomous=false');
+    ok('sentinel settings: tightens autonomy and scheduled operations', cl.code === 0 && cf().autonomy === 'manual' && cf().autonomous === false && /Changed autonomy="manual", autonomous=false/.test(cl.out), cl.out);
+    cl = await cli('settings', 'autonomy=full');
+    ok('sentinel settings: loosening fails, names the setting and points to HQ', cl.code === 1 && /Changing autonomy this way needs the HQ app/.test(cl.out) && /only tighten/.test(cl.out) && cf().autonomy === 'manual', cl.out);
+    cl = await cli('settings', 'maxAgents=lots'); ok('sentinel settings: a bad value gets the validation message', cl.code === 1 && /whole number/.test(cl.out), cl.out);
+    cl = await cli('settings'); ok('sentinel settings: shows current values', cl.code === 0 && /autonomy\s+manual/.test(cl.out) && /maxAgents\s+1/.test(cl.out) && /reconHour\s+9/.test(cl.out), cl.out);
+    await api('POST', '/api/config', { autonomy: 'assisted', autonomous: true, maxAgents: 2, dailyBudgetUsd: 10 });
+    ok('a signed-in browser loosens them again', cf().autonomy === 'assisted' && cf().maxAgents === 2 && cf().dailyBudgetUsd === 10 && cf().autonomous === true);
     const a0 = o.cmd.requestApproval('merge', null, 'session test');
     ok('approving: refused with the token alone', (await bare('POST', `/api/approvals/${a0.id}`, { approve: true })).status === 403 && o.store.find('approvals', a0.id).status === 'pending');
     ok('denying: allowed with the token alone (always safe; `sentinel deny` uses it)', (await bare('POST', `/api/approvals/${a0.id}`, { approve: false })).approval?.status === 'denied');
@@ -70,7 +86,9 @@ try {
     const ap = o.store.get('approvals').find(a => a.mission === m1.id && a.action === 'merge'); ok('merge waits for approval', ap && ap.status === 'pending');
     r = await api('POST', `/api/approvals/${ap.id}`, { approve: true }); ok('approve merge', r.approval && r.approval.status === 'approved', JSON.stringify(r));
     ok('merged into main', fs.readFileSync(path.join(d1, 'math.js'), 'utf8').includes('a + b') && execFileSync('npm', ['test'], { cwd: d1, encoding: 'utf8' }).includes('ok'));
-    r = await api('POST', `/api/missions/${m1.id}/rollback`); ok('rollback needs approval', r.action === 'rollback' && r.status === 'pending');
+    let rc = await cli('retry', m1.id); ok('sentinel retry: refuses a mission that did not fail', rc.code === 1 && /Only failed or cancelled/.test(rc.out), rc.out);
+    rc = await cli('rollback', m1.id); r = o.store.get('approvals').find(a => a.mission === m1.id && a.action === 'rollback');
+    ok('sentinel rollback: files an approval and says to approve it in HQ', rc.code === 0 && r && r.status === 'pending' && rc.out.includes(r.id) && /Approve it in HQ/.test(rc.out) && fs.readFileSync(path.join(d1, 'math.js'), 'utf8').includes('a + b'), rc.out);
     await api('POST', `/api/approvals/${r.id}`, { approve: true }); ok('rollback reverts', fs.readFileSync(path.join(d1, 'math.js'), 'utf8').includes('a - b'));
     const agent = o.store.find('personnel', 'AG-FS'); ok('agent credited only for verified work', agent.perf.verified === 1 && agent.perf.failed === 0);
     ok('agent remembers the lesson', o.store.get('memory').some(x => x.owner === 'AG-FS' && x.kind === 'lesson'));
@@ -96,7 +114,8 @@ try {
   // ---- high risk needs approval ----
   process.env.MOCK_HIGHRISK = '1'; const m4 = o.cmd.createMission({ objective: 'Change authentication flow', project: 'demo2', department: 'swe', kind: 'code', acceptance: ['x'] }); o.cmd.kick();
   await until(() => mission(m4.id).waiting === 'approval'); delete process.env.MOCK_HIGHRISK; ok('high-risk mission waits for the user', mission(m4.id).waiting === 'approval' && o.store.get('approvals').some(a => a.mission === m4.id && a.action === 'highrisk'));
-  await api('POST', `/api/missions/${m4.id}/cancel`);
+  { const c = await cli('cancel', m4.id, '--reason', 'testing the CLI'); ok('sentinel cancel: cancels an active mission with a reason', c.code === 0 && mission(m4.id).status === 'cancelled' && /cancelled/.test(c.out) && mission(m4.id).history.some(h => /testing the CLI/.test(h.note || '')), c.out + JSON.stringify(mission(m4.id).history.slice(-2)));
+    ok('sentinel cancel: an unknown mission is an error', (await cli('cancel', 'M-9999')).code === 1); }
   // ---- phase 4: reconnaissance, backlog, autonomy ----
   o.store.get('config').autonomy = 'assisted';
   const rc = await o.cmd.recon('demo', 'test'); ok('reconnaissance produced evidence-backed proposals', rc.proposals.length === 2 && rc.proposals.every(p => p.evidence));
@@ -128,11 +147,16 @@ try {
   o.store.get('config').dailyBudgetUsd = 0.0001; threw = null; try { await o.engine.run(o.store.find('personnel', 'AG-FS'), 'x'); } catch (e) { threw = e.code; } ok('budget stops new runs', threw === 'budget'); o.store.get('config').dailyBudgetUsd = 10;
   process.env.MOCK_DOWN = '1'; threw = null; const t0 = Date.now(); try { await o.engine.run(o.store.find('personnel', 'COL-LOG'), 'x', { timeoutMs: 5000 }); } catch (e) { threw = e.message; } delete process.env.MOCK_DOWN; ok('failing agent errors cleanly without crashing the organization', !!threw && o.store.get('runs').some(x => x.status === 'failed'));
   const au = await api('GET', '/api/audit'); ok('audit log intact and hash-chained', au.integrity.ok && au.entries.length > 30, JSON.stringify(au.integrity));
+  { const c = await cli('audit', '--limit', '5'); const rows = c.out.trim().split('\n'); ok('sentinel audit: latest entries and an intact chain while HQ is running', c.code === 0 && rows.length === 6 && /intact: \d+ entries/.test(rows[5]) && rows.some(l => /halt/.test(l)), c.out);
+    ok('sentinel audit --verify', (await cli('audit', '--verify')).code === 0); }
   // ---- phase 8: performance ----
   r = await api('GET', '/api/report'); ok('performance report from real data', r.totals.verified >= 2 && r.agents[0].score > 0 && r.totals.spendUsd > 0);
   // state endpoint used by HQ
   r = await api('GET', '/api/state'); ok('HQ state', r.supreme.callsign === 'ZENITH' && r.departments.length === 13 && Array.isArray(r.council.requests));
   r = await fetch(`http://127.0.0.1:${port}/app.js`, { headers: { cookie: `st=${T}` } }); ok('HQ app served', r.status === 200);
+  // retry a cancelled mission from the CLI, then cancel it again
+  { const c = await cli('retry', m4.id); ok('sentinel retry: a cancelled mission is active again', c.code === 0 && /^M-\d+ active, from stage \w+/.test(c.out) && mission(m4.id).status !== 'cancelled', c.out);
+    await cli('cancel', m4.id); ok('and can be cancelled again', mission(m4.id).status === 'cancelled'); }
 } catch (e) { fails++; console.error(e); }
 o.stop(); await new Promise(r => setTimeout(r, 300));
 console.log(`\n${passes} passed, ${fails} failed`); process.exit(fails ? 1 : 0);

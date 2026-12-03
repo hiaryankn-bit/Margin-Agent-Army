@@ -45,6 +45,13 @@ const help = `Sentinel Command
   sentinel status                     organization status
   sentinel approvals                  list approvals waiting for you
   sentinel deny <A-id>                deny an approval (approving is done in the HQ app)
+  sentinel cancel <M-id> [--reason "..."]   cancel an active mission (stops its agents)
+  sentinel retry <M-id>               retry a failed or cancelled mission
+  sentinel rollback <M-id>            ask to revert a merged mission (approve it in the HQ app)
+  sentinel settings                   show settings
+  sentinel settings key=value ...     tighten settings (lower limits, less autonomy, sandbox=auto);
+                                      loosening them needs the HQ app
+  sentinel audit [--limit 30] [--verify]   latest audit log entries and the hash-chain check
   sentinel halt | resume              emergency stop / resume
   sentinel install-envoy              install the Agent Council envoy skill into ~/.claude/skills
 `;
@@ -74,6 +81,31 @@ try {
   else if (cmd === 'approvals') { const a = (await api('GET', '/api/approvals')).filter(x => x.status === 'pending'); if (!a.length) console.log('Nothing waiting.'); for (const x of a) console.log(`${x.id} ${x.action}: ${x.detail}`); }
   else if (cmd === 'approve') { console.error('Approve in the HQ app, in a browser opened from the link `sentinel start` printed. The CLI only has the access token, and the token alone can\'t approve: that is what stops code an agent wrote from approving its own merge.'); process.exitCode = 1; }
   else if (cmd === 'deny') { const r = await api('POST', `/api/approvals/${rest[0]}`, { approve: false }); console.log(`${r.approval.id} ${r.approval.status}`); }
+  else if (cmd === 'cancel' || cmd === 'retry' || cmd === 'rollback') {
+    const id = rest[0]; if (!id || id.startsWith('--')) throw new Error(`Usage: sentinel ${cmd} <mission id>`);
+    const reason = flag('reason'); const r = await api('POST', `/api/missions/${encodeURIComponent(id)}/${cmd}`, cmd === 'cancel' && reason ? { reason } : undefined);
+    if (cmd === 'rollback') console.log(`Rollback of ${id} requested: ${r.id} (${r.status}).\nApprove it in HQ → Approvals, in a browser opened from the link \`sentinel start\` printed. \`sentinel deny ${r.id}\` drops it.`);
+    else console.log(`${r.mission.id} ${r.mission.status}${r.mission.status === 'active' ? `, from stage ${r.mission.stage}` : ''}.`);
+  }
+  else if (cmd === 'settings') {
+    const pairs = rest.filter((a, i) => !a.startsWith('--') && !(rest[i - 1] || '').startsWith('--')); // skip --port 7272
+    if (pairs.length) {
+      const patch = {}; for (const a of pairs) { const i = a.indexOf('='); if (i < 1) throw new Error(`Expected key=value, got "${a}". Run \`sentinel settings\` to see the keys.`); const k = a.slice(0, i), v = a.slice(i + 1); patch[k] = v === 'true' ? true : v === 'false' ? false : v !== '' && Number.isFinite(Number(v)) ? Number(v) : v; }
+      try { await api('POST', '/api/config', patch); } catch (e) { if (/needs the HQ app/.test(e.message)) throw new Error(`${e.message}\nFrom the CLI you can only tighten settings: lower limits or budget, less autonomy, scheduled operations off, joint review on, sandbox=auto.`); throw e; }
+      console.log(`Changed ${Object.keys(patch).map(k => `${k}=${JSON.stringify(patch[k])}`).join(', ')}.`);
+    }
+    const c = await api('GET', '/api/config'); const show = { autonomy: c.autonomy, autonomous: c.autonomous, jointReview: c.jointReview, sandbox: c.sandbox || 'auto', dailyBudgetUsd: c.dailyBudgetUsd, maxAgents: c.maxAgents, maxMissions: c.maxMissions, maxAutoMissionsPerDay: c.maxAutoMissionsPerDay, agentTimeoutMin: c.agentTimeoutMin ?? 25, reconHour: c.schedule.reconHour, briefingHour: c.schedule.briefingHour };
+    if (!pairs.length) for (const [k, v] of Object.entries(show)) console.log(`${k.padEnd(22)} ${v}`);
+  }
+  else if (cmd === 'audit') {
+    // read from disk, so it works whether or not HQ is running
+    const { readAuditFile, verifyAuditFile } = await import('../src/store.js'); const logs = path.join(HOME, 'logs');
+    if (!fs.existsSync(path.join(logs, 'audit.jsonl'))) throw new Error(`No audit log at ${path.join(logs, 'audit.jsonl')}. It is created the first time HQ starts.`);
+    const v = verifyAuditFile(path.join(logs, 'audit.jsonl'), path.join(logs, 'audit.head'));
+    if (!rest.includes('--verify')) { const lim = Math.min(2000, Math.max(1, parseInt(flag('limit', '30'), 10) || 30)); for (const e of readAuditFile(path.join(logs, 'audit.jsonl'), lim).reverse()) console.log(`${String(e.at).replace('T', ' ').slice(0, 19)}  ${String(e.actor).padEnd(10)} ${String(e.action).padEnd(22)} ${JSON.stringify(e.detail).slice(0, 160)}`); }
+    console.log(v.ok ? `Audit log intact: ${v.entries} entries, hash chain verified.` : `AUDIT LOG BROKEN at entry ${v.at}: ${v.reason}. Something changed ${path.join(logs, 'audit.jsonl')} outside Sentinel.`);
+    if (!v.ok) process.exitCode = 1;
+  }
   else if (cmd === 'halt' || cmd === 'resume') { await api('POST', '/api/' + cmd); console.log(cmd === 'halt' ? 'Halted. All running agents were stopped.' : 'Resumed.'); }
   else if (cmd === 'install-envoy') { const dst = path.join(CLAUDE_DIR, 'skills', 'council-envoy'); fs.mkdirSync(dst, { recursive: true }); fs.copyFileSync(path.join(ROOT, 'skills', 'council-envoy', 'SKILL.md'), path.join(dst, 'SKILL.md')); const { ensureEnvoyKey, envoyKeyFile } = await import('../src/liaison.js'); ensureEnvoyKey(SHARED); console.log(`Installed the council envoy skill to ${dst}.\nIts signing key is ${envoyKeyFile(SHARED)} (mode 600; keep it private).\nThe Agent Council (and you, in Claude Code) can now send signed findings to Sentinel.`); }
   else { console.log(help); process.exitCode = 1; }

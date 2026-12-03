@@ -37,6 +37,26 @@ const hashOf = e => crypto.createHash('sha256').update(JSON.stringify(e)).digest
 
 function writeAtomic(f, v) { const tmp = `${f}.${process.pid}-${crypto.randomBytes(4).toString('hex')}.tmp`; try { fs.writeFileSync(tmp, JSON.stringify(v, null, 1), { mode: 0o600 }); fs.renameSync(tmp, f); } catch (e) { try { fs.unlinkSync(tmp); } catch { } throw e; } }
 
+// The audit log can be read and checked without a Store (and without HQ running): `sentinel audit` does.
+// Newest first.
+export function readAuditFile(file, limit = 300) { try { return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).slice(-limit).flatMap(l => { try { return [JSON.parse(l)]; } catch { return []; } }).reverse(); } catch { return []; } }
+// Every line must parse and chain to the previous one; the head file catches truncation of the tail.
+// The head is read before the log: HQ appends an entry and then moves the head, so a log read after
+// the head always reaches it, even while HQ is writing.
+export function verifyAuditFile(file, headFile) {
+  let head = null; try { head = JSON.parse(fs.readFileSync(headFile, 'utf8')); } catch { }
+  let text = ''; try { text = fs.readFileSync(file, 'utf8'); } catch { }
+  let prev = 'genesis', n = 0, atHead = null;
+  for (const l of text.split('\n').filter(Boolean)) {
+    let e; try { e = JSON.parse(l); } catch { return { ok: false, at: n, reason: 'unreadable entry' }; }
+    const { hash, ...rest } = e; if (rest.prev !== prev) return { ok: false, at: n, reason: 'broken chain' };
+    if (hashOf(rest) !== hash) return { ok: false, at: n, reason: 'entry altered' }; prev = hash; n++;
+    if (head && n === head.n) atHead = hash;
+  }
+  if (head && head.n > 0 && atHead !== head.hash) return { ok: false, at: n, reason: 'log truncated or rewritten' };
+  return { ok: true, entries: n };
+}
+
 export class Store {
   constructor(home = HOME, shared = SHARED) {
     this.home = home; this.shared = shared;
@@ -125,21 +145,8 @@ export class Store {
     try { writeAtomic(this.headFile, { hash: e.hash, n: this.auditN }); } catch { }
     this.emit({ type: 'audit', entry: e }); return e;
   }
-  readAudit(limit = 300) { try { return fs.readFileSync(this.auditFile, 'utf8').split('\n').filter(Boolean).slice(-limit).flatMap(l => { try { return [JSON.parse(l)]; } catch { return []; } }).reverse(); } catch { return []; } }
-  // Every line must parse and chain to the previous one; the head file catches truncation of the tail.
-  verifyAudit() {
-    let text = ''; try { text = fs.readFileSync(this.auditFile, 'utf8'); } catch { }
-    let head = null; try { head = JSON.parse(fs.readFileSync(this.headFile, 'utf8')); } catch { }
-    let prev = 'genesis', n = 0, atHead = null;
-    for (const l of text.split('\n').filter(Boolean)) {
-      let e; try { e = JSON.parse(l); } catch { return { ok: false, at: n, reason: 'unreadable entry' }; }
-      const { hash, ...rest } = e; if (rest.prev !== prev) return { ok: false, at: n, reason: 'broken chain' };
-      if (hashOf(rest) !== hash) return { ok: false, at: n, reason: 'entry altered' }; prev = hash; n++;
-      if (head && n === head.n) atHead = hash;
-    }
-    if (head && head.n > 0 && atHead !== head.hash) return { ok: false, at: n, reason: 'log truncated or rewritten' };
-    return { ok: true, entries: n };
-  }
+  readAudit(limit = 300) { return readAuditFile(this.auditFile, limit); }
+  verifyAudit() { return verifyAuditFile(this.auditFile, this.headFile); }
   on(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
   emit(ev) { for (const fn of this.listeners) { try { fn(ev); } catch { } } }
 }

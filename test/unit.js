@@ -64,6 +64,17 @@ try {
     ok('the store never writes requests.json (the liaison owns it)', !fs.existsSync(path.join(s.shared, 'requests.json')) || !fs.readFileSync(path.join(s.shared, 'requests.json'), 'utf8').includes('X-9999'));
     s.flush();
   }
+  // ---------- settings the access token alone may change (server.js loosening) ----------
+  {
+    const { loosening } = await import('../src/server.js');
+    const cfg = { autonomy: 'assisted', autonomous: true, jointReview: false, sandbox: 'off', dailyBudgetUsd: 10, maxAgents: 2, maxMissions: 2, maxAutoMissionsPerDay: 2 };
+    ok('tightening: lower limits, less autonomy, schedule off, joint review on, sandbox auto', loosening({ autonomy: 'manual', autonomous: false, jointReview: true, sandbox: 'auto', dailyBudgetUsd: 5, maxAgents: 1, maxMissions: 1, maxAutoMissionsPerDay: 0, agentTimeoutMin: 10 }, cfg).length === 0);
+    ok('the same value again is not loosening', loosening({ autonomy: 'assisted', maxAgents: 2, dailyBudgetUsd: 10 }, cfg).length === 0);
+    ok('loosening: more autonomy, higher limits, schedule on, joint review off, sandbox off', loosening({ autonomy: 'full', maxAgents: 3, maxMissions: 3, maxAutoMissionsPerDay: 3, agentTimeoutMin: 30, autonomous: true, jointReview: false, sandbox: 'off' }, cfg).length === 8);
+    ok('a budget of 0 (no limit) is loosening; any budget tightens an unlimited one', loosening({ dailyBudgetUsd: 0 }, cfg).join() === 'dailyBudgetUsd' && loosening({ dailyBudgetUsd: 400 }, { dailyBudgetUsd: 0 }).length === 0);
+    ok('defaults apply when a setting was never saved (budget 10, 2 agents, 25 min, assisted)', loosening({ dailyBudgetUsd: 11, maxAgents: 3, agentTimeoutMin: 26, autonomy: 'full' }, {}).length === 4 && loosening({ dailyBudgetUsd: 10, maxAgents: 2, agentTimeoutMin: 25, autonomy: 'assisted' }, {}).length === 0);
+    ok('schedule hours and unknown keys always need the browser session', loosening({ reconHour: 3, briefingHour: 7, claudeBin: '/bin/sh' }, cfg).length === 3);
+  }
   // ---------- store: ids, permissions, audit ----------
   {
     const s = fresh(); s.insert('missions', { id: s.nextId('M') }); s.insert('missions', { id: s.nextId('M') }); s.flush();
@@ -75,6 +86,14 @@ try {
     const af = s2.auditFile; const good = fs.readFileSync(af, 'utf8'); const lines = good.trim().split('\n');
     fs.writeFileSync(af, lines.map((l, i) => i === 2 ? l.replace('"x2"', '"x9"') : l).join('\n') + '\n'); ok('an altered entry is detected', !s2.verifyAudit().ok);
     fs.writeFileSync(af, [...lines.slice(0, 2), 'not json at all', ...lines.slice(2)].join('\n') + '\n'); ok('an unparseable line is a failure, not ignored', !s2.verifyAudit().ok && /unreadable/.test(s2.verifyAudit().reason));
+    // `sentinel audit` reads the same files without HQ: it lists entries, and --verify exits 1 when the chain is broken
+    { const cli = (...a) => { try { return { code: 0, out: execFileSync(process.execPath, [path.join(here, '..', 'bin', 'sentinel.js'), 'audit', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, SENTINEL_HOME: s.home } }) }; } catch (e) { return { code: e.status, out: String(e.stdout) + String(e.stderr) }; } };
+      fs.writeFileSync(af, good); let c = cli('--limit', '3');
+      ok('sentinel audit: lists the latest entries oldest first and reports the chain intact (no HQ needed)', c.code === 0 && /x2[\s\S]*x3[\s\S]*x4/.test(c.out) && !/ x1 /.test(c.out) && /intact: 5 entries/.test(c.out), c.out);
+      fs.writeFileSync(af, lines.map((l, i) => i === 2 ? l.replace('"x2"', '"x9"') : l).join('\n') + '\n'); c = cli('--verify');
+      ok('sentinel audit --verify: exits 1 and names the altered entry', c.code === 1 && /BROKEN at entry 2: entry altered/.test(c.out) && !/x4/.test(c.out), c.out);
+      c = (() => { try { execFileSync(process.execPath, [path.join(here, '..', 'bin', 'sentinel.js'), 'audit'], { stdio: 'pipe', env: { ...process.env, SENTINEL_HOME: path.join(tmp, 'nowhere') } }); return 0; } catch (e) { return e.status; } })();
+      ok('sentinel audit: no log yet is an error, not "intact"', c === 1); }
     fs.writeFileSync(af, lines.slice(0, 4).join('\n') + '\n'); ok('truncating the tail is detected through the head anchor', !s2.verifyAudit().ok && /truncated/.test(s2.verifyAudit().reason));
     fs.writeFileSync(af, good + '{"at":"2026-01-01","actor":"t","act'); const s3 = new Store(s.home, s.shared); s3.audit('t', 'after-crash');
     ok('a torn last line (crash mid-append) is set aside and the chain continues', s3.verifyAudit().ok && s3.verifyAudit().entries === 7 && fs.readdirSync(path.dirname(af)).some(f => f.startsWith('audit.jsonl.torn-')), JSON.stringify(s3.verifyAudit()));
