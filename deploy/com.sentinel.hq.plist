@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Sentinel HQ as a macOS LaunchAgent. This is a template: don't copy it by hand.
+  scripts/install-mac.sh fills in the @@...@@ values (XML-escaped), adds the optional port
+  and environment lines, and writes the result to ~/Library/LaunchAgents/com.sentinel.hq.plist.
+  See docs/OPERATIONS.md, "Running it always-on with launchd".
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.sentinel.hq</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@@NODE@@</string>
+    <string>@@REPO@@/bin/sentinel.js</string>
+    <string>start</string>
+    <!--@@EXTRA_ARGS@@-->
+  </array>
+  <key>WorkingDirectory</key>
+  <string>@@REPO@@</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>@@PATH@@</string>
+    <!--@@EXTRA_ENV@@-->
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>@@LOGS@@/hq.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>@@LOGS@@/hq.err.log</string>
+</dict>
+</plist>

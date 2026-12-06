@@ -27,72 +27,52 @@ yet. Run `sentinel doctor` and watch the first few missions closely.
 `sentinel start` runs only while its terminal is open. To have HQ start when you log in and
 restart if it crashes, use a macOS LaunchAgent.
 
-The repository doesn't ship a LaunchAgent file or an install script yet (it is on the backlog).
-Create one yourself with the commands below. The label is `com.sentinel.hq`. These commands were
-checked for syntax and the plist was validated, but `launchctl` itself couldn't be tested here, so
-check each step's output.
+The repository ships the LaunchAgent as a template, `deploy/com.sentinel.hq.plist` (label
+`com.sentinel.hq`), and `scripts/install-mac.sh`, which fills it in and loads it. The script is
+tested with stand-ins for `launchctl` and `plutil` (in `test/unit.js`), not yet on a real Mac, so
+read its output the first time.
 
-### 1. Create the LaunchAgent
+### 1. Install the LaunchAgent
 
-Run this in Terminal, in the shell where `node`, `git` and `claude` all work. It copies that
-shell's `PATH` into the file, because launchd's default `PATH` doesn't include Homebrew or
-Claude Code. It also creates the log files first, readable only by you, because the output log
-will hold HQ's sign-in link (see step 3).
+Stop any `sentinel start` running in a terminal first (Ctrl+C). Then, in Terminal, in the shell
+where `node`, `git` and `claude` all work:
 
 ```sh
-REPO="$HOME/Margin-Agent-Army"
-NODE="$(command -v node)"
-mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs/Sentinel"
-chmod 700 "$HOME/Library/Logs/Sentinel"
-touch "$HOME/Library/Logs/Sentinel/hq.out.log" "$HOME/Library/Logs/Sentinel/hq.err.log"
-chmod 600 "$HOME/Library/Logs/Sentinel/hq.out.log" "$HOME/Library/Logs/Sentinel/hq.err.log"
-cat > "$HOME/Library/LaunchAgents/com.sentinel.hq.plist" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>com.sentinel.hq</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>$NODE</string>
-    <string>$REPO/bin/sentinel.js</string>
-    <string>start</string>
-  </array>
-  <key>WorkingDirectory</key>
-  <string>$REPO</string>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>PATH</key>
-    <string>$PATH</string>
-  </dict>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <true/>
-  <key>StandardOutPath</key>
-  <string>$HOME/Library/Logs/Sentinel/hq.out.log</string>
-  <key>StandardErrorPath</key>
-  <string>$HOME/Library/Logs/Sentinel/hq.err.log</string>
-</dict>
-</plist>
-EOF
-plutil -lint "$HOME/Library/LaunchAgents/com.sentinel.hq.plist"
+cd ~/Margin-Agent-Army
+scripts/install-mac.sh                 # or: scripts/install-mac.sh --port 7272
 ```
 
-`plutil` should print `OK`. If a path contains `&` or `<`, the file won't be valid XML. Move the
-clone to a plain path.
+It:
 
-To use another port, add `<string>--port</string>` and `<string>7272</string>` after
-`<string>start</string>`. CLI commands then need `--port 7272` too. Other environment variables
-(`SENTINEL_CLAUDE_BIN`, `SENTINEL_SANDBOX`) go in the `EnvironmentVariables` dict next to `PATH`.
+- copies that shell's `PATH` into the plist, because launchd's default `PATH` doesn't include
+  Homebrew or Claude Code (it warns if `claude`, or `SENTINEL_CLAUDE_BIN`, isn't found);
+- creates `~/Library/Logs/Sentinel` (mode 700) with `hq.out.log` and `hq.err.log` (mode 600)
+  before anything runs, because the output log will hold HQ's sign-in link (see step 3);
+- writes `~/Library/LaunchAgents/com.sentinel.hq.plist` with every value XML-escaped, so paths with
+  `&` or `<` are fine, and checks it with `plutil -lint` before it replaces the old one;
+- refuses to load it while another HQ holds `~/.sentinel/sentinel.lock` (a terminal
+  `sentinel start`), since launchd's copy would just exit with "already running" and restart
+  every few seconds;
+- loads it with `launchctl bootstrap gui/$(id -u)` (unloading the old one first when you run it
+  again), waits up to 20 seconds for HQ to start, and prints the new sign-in link and the
+  sandbox line.
 
-The test command and the agents inherit HQ's environment (agents only an allowlisted part of it),
-so don't put tokens for other services in this plist.
+Other options: `--no-load` writes the plist and logs without starting anything, `--print` prints
+the plist it would write and changes nothing (it works on any system), `--uninstall` boots HQ out
+and removes the plist and the logs, `--help` lists them. It refuses to run as root.
+
+`SENTINEL_HOME`, `ECOSYSTEM_HOME`, `SENTINEL_CLAUDE_BIN`, `SENTINEL_SANDBOX` and
+`CLAUDE_CONFIG_DIR` are copied into the plist's `EnvironmentVariables` when they are set in your
+shell, and `SENTINEL_PORT` is the default port. Nothing else from your environment goes in. The
+test command and the agents inherit HQ's environment (agents only an allowlisted part of it), so
+don't add tokens for other services to this plist by hand. With another port, CLI commands need
+`--port 7272` too.
+
+To change something (a new Node path, another port), run the script again.
 
 ### 2. Load, check, stop
 
-Stop any `sentinel start` running in a terminal first (Ctrl+C). Only one HQ can run per
+The script already loaded it. These are the commands for afterwards. Only one HQ can run per
 `~/.sentinel`: while another one runs, the launchd copy exits with "Sentinel is already running
 for ... (pid N)" in `hq.err.log`, and launchd keeps restarting it every few seconds.
 
@@ -439,10 +419,11 @@ This removes Sentinel and leaves your projects and the Agent Council intact.
 1. **Stop HQ.**
 
    ```sh
-   launchctl bootout gui/$(id -u)/com.sentinel.hq 2>/dev/null
-   rm -f ~/Library/LaunchAgents/com.sentinel.hq.plist
-   rm -rf ~/Library/Logs/Sentinel
+   ~/Margin-Agent-Army/scripts/install-mac.sh --uninstall
    ```
+
+   That boots it out of launchd and removes `~/Library/LaunchAgents/com.sentinel.hq.plist` and
+   `~/Library/Logs/Sentinel`.
 
    If you ran it in a terminal instead, press Ctrl+C.
 

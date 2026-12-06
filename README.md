@@ -130,7 +130,8 @@ The rest of this README writes `sentinel`.
      around, give orders and deny approvals, but HQ tells it it is view-only for those actions.
 
    Leave this terminal open. HQ stops when you press Ctrl+C. To run it all the time instead,
-   see [docs/OPERATIONS.md](docs/OPERATIONS.md#running-it-always-on-with-launchd). Under launchd
+   run `scripts/install-mac.sh` (a launchd LaunchAgent, see
+   [docs/OPERATIONS.md](docs/OPERATIONS.md#running-it-always-on-with-launchd)). Under launchd
    the link (with the sign-in key) goes to the log file, not a terminal.
 
    Use `--port 7272` (or set `SENTINEL_PORT`) if 7171 is taken. Other CLI commands need the
@@ -604,7 +605,7 @@ wrapping is checked with `test/fake-sandbox-exec.js`.
 | Suite | Covers |
 |---|---|
 | `test/run.js` | End to end: orders, missions, merges, approvals and sign-in, HQ security, agent session rules |
-| `test/unit.js` | Store (shared-file merging, locks, audit chain), memory, engine, workspace, permission profiles, sandbox profiles, the single-instance lock |
+| `test/unit.js` | Store (shared-file merging, locks, audit chain), memory, engine, workspace, permission profiles, sandbox profiles, the launchd install script, the single-instance lock |
 | `test/pipeline.js` | Research missions, dependencies, baseline-red missions, risk triggers, protected paths, briefing, strategic review, commit watching, cancel and retry, merge failures, restart recovery |
 | `test/liaison.test.js` | Council requests and sessions, the signed inbox, joint missions and reviews, claims, halt |
 

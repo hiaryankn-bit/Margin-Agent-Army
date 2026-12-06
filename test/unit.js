@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-unit-'));
@@ -246,6 +246,44 @@ try {
     sbx.configureSandbox({ platform: 'linux' }); const r2 = await ws.runCommand(wt, 'echo plain', 10e3); ok('runCommand: unsandboxed where sandbox-exec is unavailable, and says so', r2.ok && r2.sandboxed === false);
     ok('doctor self-test: nothing to probe when the sandbox is off', (await sbx.selfTest()).length === 0);
     sbx.configureSandbox(restore); delete process.env.MOCK_SBX_LOG;
+  }
+  // ---------- scripts/install-mac.sh (launchd) ----------
+  // macOS is faked with stubs for uname, id, launchctl and plutil; everything else is real.
+  {
+    const script = path.join(here, '..', 'scripts', 'install-mac.sh'); const stubs = path.join(tmp, 'mac-stubs'); const mh = path.join(tmp, 'mac-home'); fs.mkdirSync(stubs); fs.mkdirSync(mh);
+    const lcLog = path.join(tmp, 'launchctl.log'), lcState = path.join(tmp, 'launchctl.loaded');
+    const stub = (name, body) => fs.writeFileSync(path.join(stubs, name), '#!/bin/sh\n' + body + '\n', { mode: 0o755 });
+    stub('uname', 'echo "${FAKE_UNAME:-Darwin}"'); stub('id', 'echo "${FAKE_UID:-501}"'); stub('claude', 'exit 0');
+    stub('plutil', '[ "$1" = -lint ] && grep -q "</plist>" "$2" && echo "$2: OK"');
+    stub('launchctl', `echo "$*" >> "${lcLog}"\ncase "$1" in\n  print) [ -f "${lcState}" ] ;;\n  bootstrap) touch "${lcState}"; [ -n "\${FAKE_LC_SILENT:-}" ] || printf '\\nSentinel HQ is running.\\nOpen: http://127.0.0.1:7171/?token=tok&key=k1\\n(keep it private)\\nSandbox: on. Test commands run under sandbox-exec.\\n' >> "$HOME/Library/Logs/Sentinel/hq.out.log" ;;\n  bootout) rm -f "${lcState}" ;;\nesac`);
+    const odd = path.join(tmp, 'a&b<c'); const shPath = `${stubs}:${process.env.PATH}:${odd}`;
+    const inst = (args, env = {}) => { const r = spawnSync(process.env.TEST_SH || 'sh', [script, ...args], { encoding: 'utf8', env: { ...process.env, HOME: mh, PATH: shPath, SENTINEL_INSTALL_WAIT: '3', SENTINEL_PORT: '', SENTINEL_CLAUDE_BIN: '', ...env } }); return { code: r.status, out: r.stdout, err: r.stderr }; };
+    const lc = () => fs.existsSync(lcLog) ? fs.readFileSync(lcLog, 'utf8').trim().split('\n').filter(Boolean) : []; const resetLc = () => { fs.rmSync(lcLog, { force: true }); fs.rmSync(lcState, { force: true }); };
+    const plist = path.join(mh, 'Library', 'LaunchAgents', 'com.sentinel.hq.plist'), logs = path.join(mh, 'Library', 'Logs', 'Sentinel'); const mode = f => fs.statSync(f).mode & 0o777;
+    const plistOk = file => { const py = spawnSync('python3', ['-c', 'import plistlib,sys,json; print(json.dumps(plistlib.load(open(sys.argv[1],"rb"))))', file], { encoding: 'utf8' }); return py.error ? 'skip' : (py.status === 0 ? JSON.parse(py.stdout) : null); };
+
+    const pr = inst(['--print', '--port', '07272'], { SENTINEL_SANDBOX: 'off' }); const pf = path.join(tmp, 'printed.plist'); fs.writeFileSync(pf, pr.out); const pd = plistOk(pf);
+    ok('install-mac --print: renders the plist (port, escaped PATH, copied env), writes nothing', pr.code === 0 && pr.out.includes('<string>--port</string>\n    <string>7272</string>') && pr.out.includes('a&amp;b&lt;c') && !pr.out.includes('@@') && !pr.out.includes('template') && !fs.existsSync(plist), pr.err);
+    ok('install-mac --print: the result is a valid plist with the documented keys', pd === 'skip' || (pd && pd.Label === 'com.sentinel.hq' && pd.ProgramArguments.slice(1).join(' ') === `${path.resolve(here, '..', 'bin', 'sentinel.js')} start --port 7272` && pd.WorkingDirectory === path.resolve(here, '..') && pd.EnvironmentVariables.PATH.endsWith(odd) && pd.EnvironmentVariables.SENTINEL_SANDBOX === 'off' && pd.EnvironmentVariables.SENTINEL_HOME === process.env.SENTINEL_HOME && !('SENTINEL_CLAUDE_BIN' in pd.EnvironmentVariables) && !('MOCK_LOG' in pd.EnvironmentVariables) && pd.RunAtLoad === true && pd.KeepAlive === true && pd.StandardOutPath === path.join(logs, 'hq.out.log')), JSON.stringify(pd));
+    const tpl = plistOk(path.join(here, '..', 'deploy', 'com.sentinel.hq.plist')); ok('deploy/com.sentinel.hq.plist is itself well-formed', tpl === 'skip' || (tpl && tpl.Label === 'com.sentinel.hq'));
+    ok('install-mac: bad ports are refused', ['0', '70000', '12x', '123456'].every(p => inst(['--print', '--port', p]).code === 1) && inst(['--print', '--port']).code === 1);
+    ok('install-mac: refuses to install off macOS, and as root', inst([], { FAKE_UNAME: 'Linux' }).code === 1 && inst([], { FAKE_UID: '0' }).code === 1 && !fs.existsSync(plist) && lc().length === 0);
+
+    resetLc(); const a = inst([]);
+    ok('install-mac: writes the plist, private logs, and bootstraps it in the gui domain', a.code === 0 && fs.existsSync(plist) && mode(plist) === 0o644 && mode(logs) === 0o700 && mode(path.join(logs, 'hq.out.log')) === 0o600 && mode(path.join(logs, 'hq.err.log')) === 0o600 && lc().includes(`bootstrap gui/501 ${plist}`) && !fs.readdirSync(path.dirname(plist)).some(f => f.startsWith('.')), JSON.stringify({ a, lc: lc() }));
+    ok('install-mac: prints the new sign-in link and the sandbox line', a.out.includes('http://127.0.0.1:7171/?token=tok&key=k1') && a.out.includes('Sandbox: on.'), a.out);
+    const b = inst(['--port', '7272']); const bl = lc();
+    ok('install-mac: running it again reloads (bootout, then bootstrap) with the new plist', b.code === 0 && bl.indexOf('bootout gui/501/com.sentinel.hq') > bl.indexOf(`bootstrap gui/501 ${plist}`) && bl.lastIndexOf(`bootstrap gui/501 ${plist}`) > bl.indexOf('bootout gui/501/com.sentinel.hq') && fs.readFileSync(plist, 'utf8').includes('<string>7272</string>'), JSON.stringify({ b, bl }));
+
+    resetLc(); const lockDir = path.join(tmp, 'mac-sentinel'); fs.mkdirSync(lockDir); fs.writeFileSync(path.join(lockDir, 'sentinel.lock'), JSON.stringify({ pid: process.pid }));
+    const c = inst([], { SENTINEL_HOME: lockDir });
+    ok('install-mac: does not load while another HQ holds the lock (terminal sentinel start)', c.code === 1 && /already running \(pid \d+/.test(c.err) && !lc().some(l => l.startsWith('bootstrap')) && fs.readFileSync(plist, 'utf8').includes(lockDir), JSON.stringify(c));
+    fs.writeFileSync(path.join(lockDir, 'sentinel.lock'), JSON.stringify({ pid: 999999 })); const c2 = inst([], { SENTINEL_HOME: lockDir });
+    ok('install-mac: a stale lock (dead pid) does not block loading', c2.code === 0 && lc().some(l => l.startsWith('bootstrap')), JSON.stringify(c2));
+
+    resetLc(); const d = inst(['--no-load']); ok('install-mac --no-load: writes the plist, never calls bootstrap', d.code === 0 && fs.existsSync(plist) && !lc().some(l => l.startsWith('bootstrap')), JSON.stringify(d));
+    resetLc(); const e2 = inst([], { FAKE_LC_SILENT: '1', SENTINEL_INSTALL_WAIT: '1' }); ok('install-mac: says so and exits 1 when HQ never prints its link', e2.code === 1 && /didn't print its link/.test(e2.err), JSON.stringify(e2));
+    const u = inst(['--uninstall']); ok('install-mac --uninstall: boots it out and removes the plist and the logs', u.code === 0 && lc().includes('bootout gui/501/com.sentinel.hq') && !fs.existsSync(plist) && !fs.existsSync(logs), JSON.stringify(u));
   }
   // ---------- single instance ----------
   {
