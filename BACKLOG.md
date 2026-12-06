@@ -6,7 +6,6 @@ Repos: Sentinel is this repo (hiaryankn-bit/Margin-Agent-Army). Margin is hiarya
 
 ## To do
 
-- [ ] Sentinel: ship a launchd plist (deploy/com.sentinel.hq.plist) and scripts/install-mac.sh matching docs/OPERATIONS.md.
 - [ ] Margin: parse nested absolute values like `|2|x||`, and treat "1 m in" with no target unit as an error instead of metres × inches.
 - [ ] Sentinel: store orders in their own `orders` collection instead of `meta.orders`.
 - [ ] Sentinel: make Agent Council runs take an agent slot from the engine's semaphore.
@@ -17,9 +16,11 @@ Repos: Sentinel is this repo (hiaryankn-bit/Margin-Agent-Army). Margin is hiarya
 - Run Sentinel against the real Claude Code CLI: `sentinel doctor`, then one small order on a test project.
 - Check the macOS sandbox for real: `sentinel doctor` must show every `sandbox:` probe ok (token unreadable, home not writable, localhost blocked, Claude Code starts). Then watch one engineer run and one council run finish under it; if Claude Code fails inside the sandbox, set `sandbox: off` and note what it tried to touch.
 - Try Learn mode in Margin with a real API key.
+- Run `scripts/install-mac.sh` for real, check `launchctl print gui/$(id -u)/com.sentinel.hq` shows it running and the printed link signs in, then `--uninstall`.
 
 ## Done
 
+- [x] 2026-12-06 Sentinel launchd: deploy/com.sentinel.hq.plist template + scripts/install-mac.sh (copies PATH, XML-escapes values, private logs, plutil lint, refuses while a terminal HQ holds the lock, reloads on re-run, prints the sign-in link; --port, --no-load, --print, --uninstall). +13 unit checks with stand-in launchctl/plutil; OPERATIONS rewritten around it. Not yet run on a real Mac.
 - [x] 2026-12-03 Sentinel CLI: `cancel`, `retry`, `rollback` (files an approval, still approved in HQ), `settings` (show; `key=value` only tightens with the token alone, server-enforced, loosening points to HQ) and `audit [--limit N] [--verify]` (reads the log directly, works without HQ, exits 1 if broken). +24 tests across run.js and unit.js; docs updated.
 - [x] 2026-12-02 Margin workspace degrees mode: derivatives of sin, cos, tan, sec, csc, cot get the π/180 chain factor (inverse trig gets 180/π), merged with any coefficient (d/dx 3cos(4x) → −π/15·sin(4x)); step checker follows it; radians unchanged. New source/test_mathx.js (375 checks, runs in CI). APP_VER 2026.12.02.2.
 - [x] 2026-12-01 Sentinel docs: README, docs/ARCHITECTURE.md and docs/OPERATIONS.md rewritten against the current code (profiles, verification, merges, council approval, locked shared files, signed inbox, HQ sign-in session, sandbox, routes, config, test suites); banner removed; known gaps trimmed to what is still true; launchd section says the sign-in link lands in hq.out.log.
