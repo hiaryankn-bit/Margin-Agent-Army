@@ -581,7 +581,7 @@ addEventListener('hashchange', () => { const v = viewFromHash(); if (v === view 
 
 // ---------- live updates from the server ----------
 let es = null, rt = null, hellos = 0;
-const RELEVANT = { hq: null, command: ['messages', 'meta', 'missions', 'runs', 'personnel'], ops: ['missions'], org: ['personnel', 'departments'], officers: ['personnel', 'missions'], barracks: ['personnel'], intel: ['proposals', 'reports', 'memory', 'intel', 'projects'], liaison: ['requests', 'claims', 'messages', 'intel'], projects: ['projects', 'missions'], approvals: ['approvals'], audit: ['audit'], settings: ['config', 'meta'] };
+const RELEVANT = { hq: null, command: ['messages', 'orders', 'meta', 'missions', 'runs', 'personnel'], ops: ['missions'], org: ['personnel', 'departments'], officers: ['personnel', 'missions'], barracks: ['personnel'], intel: ['proposals', 'reports', 'memory', 'intel', 'projects'], liaison: ['requests', 'claims', 'messages', 'intel'], projects: ['projects', 'missions'], approvals: ['approvals'], audit: ['audit'], settings: ['config', 'meta'] };
 const SHELL = ['approvals', 'meta', 'config', 'runs'];
 function connect() {
   es = new EventSource('/api/events');

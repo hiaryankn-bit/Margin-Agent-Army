@@ -99,6 +99,22 @@ try {
     ok('a torn last line (crash mid-append) is set aside and the chain continues', s3.verifyAudit().ok && s3.verifyAudit().entries === 7 && fs.readdirSync(path.dirname(af)).some(f => f.startsWith('audit.jsonl.torn-')), JSON.stringify(s3.verifyAudit()));
     s.flush(); s2.flush(); s3.flush();
   }
+  // ---------- store: orders moved out of meta.orders into their own collection ----------
+  {
+    const s = fresh(); s.flush(); const mf = path.join(s.dataDir, 'meta.json'), of = path.join(s.dataDir, 'orders.json');
+    const old = [{ id: 'ORD-0001', text: 'first', at: 1, status: 'done' }, { id: 'ORD-0002', text: 'second', at: 2, status: 'interpreting' }];
+    fs.writeFileSync(mf, JSON.stringify({ seq: { M: 4 }, halted: false, orders: old }));
+    const s2 = new Store(s.home, s.shared); const meta2 = JSON.parse(fs.readFileSync(mf, 'utf8'));
+    ok('old meta.orders move into orders.json and leave meta.json at once', s2.get('orders').map(o => o.id).join() === 'ORD-0001,ORD-0002' && JSON.parse(fs.readFileSync(of, 'utf8')).length === 2 && !('orders' in meta2) && !('orders' in s2.get('meta')) && meta2.seq.M === 4);
+    ok('ids of moved orders are never reused', s2.nextId('ORD') === 'ORD-0003');
+    // a crash after orders.json was written but before meta.json: the move repeats without duplicates
+    fs.writeFileSync(mf, JSON.stringify({ seq: {}, orders: old })); const s3 = new Store(s.home, s.shared);
+    ok('a repeated move keeps one copy of each order', s3.get('orders').length === 2 && !('orders' in JSON.parse(fs.readFileSync(mf, 'utf8'))));
+    fs.writeFileSync(mf, JSON.stringify({ seq: {}, orders: 'garbage' })); fs.writeFileSync(of, '{"not":"a list"}'); const s4 = new Store(s.home, s.shared);
+    ok('a malformed meta.orders or orders.json does not break startup', Array.isArray(s4.get('orders')) && !('orders' in s4.get('meta')));
+    const s5 = fresh(); ok('a new store starts with an empty orders collection and no meta.orders', Array.isArray(s5.get('orders')) && s5.get('orders').length === 0 && !('orders' in s5.get('meta')));
+    s2.flush(); s3.flush(); s4.flush(); s5.flush();
+  }
   // ---------- memory ----------
   {
     const s = fresh(); seedOrg(s);

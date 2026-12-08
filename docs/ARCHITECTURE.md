@@ -186,7 +186,8 @@ A mission's supervisor is its department's Colonel (for `strat`, COL-ENG).
 | `approvals` | `id, action (merge, highrisk, council, rollback), mission, detail, status (pending, approved, denied), requestedBy, at, decidedAt, note` |
 | `runs` | `id, agent, mission, purpose, cwd, startedAt, status (running, done, failed), attempt, sandboxed, ms, costUsd, costEstimated, tokens, turns, denials, error, exit, timedOut` |
 | `config` | See [configuration](#configuration) |
-| `meta` | `seq{prefix: n}, halted, spend{'YYYY-MM-DD' (UTC): usd}, jobs{name: ms}, auto{date: n}, seenSessions{'project:slug': ms}, inboxSeen{key: ms}` (last 3000), `orders[]` (last 60: `id, text, at, status (interpreting, done, failed, interrupted), messageId, result, error, doneAt`) |
+| `orders` | Last 60 orders from the Command Terminal: `id, text, at, status (interpreting, done, failed, interrupted), messageId, result, error, doneAt`. An order still `interpreting` when HQ starts is marked `interrupted`. Older versions kept these in `meta.orders`; the store moves them here on start (orders.json first, then meta.json, matched by id, so a crash in between can't lose or duplicate one). |
+| `meta` | `seq{prefix: n}, halted, spend{'YYYY-MM-DD' (UTC): usd}, jobs{name: ms}, auto{date: n}, seenSessions{'project:slug': ms}, inboxSeen{key: ms}` (last 3000) |
 
 Shared collections:
 
@@ -730,8 +731,8 @@ as `hq.error`.
 
 | Suite | Count (at this commit) | Covers |
 |---|---|---|
-| `test/run.js` | 82 | End to end through the HQ API: orders, missions, merges and rollbacks, sign-in and sessions, HQ security, agent session rules, reconnaissance, council claims, halt, audit chain |
-| `test/unit.js` | 114 | Store, locks and shared-file merging, audit chain, memory, engine (semaphore, retries, timeouts, env, permissions), workspace, profiles, sandbox profiles and wrapping, `scripts/install-mac.sh` (with stand-ins for `uname`, `id`, `launchctl` and `plutil`), the single-instance lock |
+| `test/run.js` | 83 | End to end through the HQ API: orders, missions, merges and rollbacks, sign-in and sessions, HQ security, agent session rules, reconnaissance, council claims, halt, audit chain |
+| `test/unit.js` | 119 | Store, locks and shared-file merging, audit chain, memory, engine (semaphore, retries, timeouts, env, permissions), workspace, profiles, sandbox profiles and wrapping, `scripts/install-mac.sh` (with stand-ins for `uname`, `id`, `launchctl` and `plutil`), the single-instance lock |
 | `test/pipeline.js` | 47 | Research missions, dependencies, baseline-red missions, risk triggers, protected paths, briefing, strategic review, commit watching, cancel and retry, merge failures, restart recovery |
 | `test/liaison.test.js` | 62 | Council sessions in read-only worktrees, the signed inbox, joint missions and approvals, reviews, disagreements, claims, halt and budget |
 
@@ -757,7 +758,6 @@ Each is behaviour in the code today:
   retry only works on failed or cancelled missions. Merge by hand, or deny and order the work again.
 - Settings, cancel, retry, rollback and the audit log are HQ-only; the CLI has no commands for
   them. `sandbox` and a project's `testLoopback` have no HQ control either (API or `config.json`).
-- Orders are stored in `meta.orders` rather than their own collection.
 - `scripts/install-mac.sh` is tested with stand-ins for `launchctl` and `plutil`, not on a real Mac yet.
 - If the port is taken, `sentinel start` still prints the link; the listen error is caught by the
   uncaught-exception handler, the process stays up without an HQ, and the scheduler still runs.

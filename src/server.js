@@ -81,11 +81,10 @@ export function serve({ store, engine, cmd, liaison, scheduler, port = 7171 }) {
   const newSession = () => { const sid = crypto.randomBytes(24).toString('base64url'); sessions.set(sid, Date.now()); while (sessions.size > MAX_SESSIONS) sessions.delete(sessions.keys().next().value); return sid; };
   const signedIn = req => { const c = cookies(req).ss; let hit = false; if (c) for (const sid of sessions.keys()) if (safeEq(c, sid)) hit = true; return hit; };
   const needSession = (req, what) => { if (!signedIn(req)) throw new HttpError(403, `${what} needs the HQ app opened from the link \`sentinel start\` printed this time (it has a sign-in key that changes every start). The access token alone can't do this.`); };
-  const meta = store.get('meta');
-  // Orders are kept in meta so the Command Terminal can follow them across reloads and restarts.
-  meta.orders = Array.isArray(meta.orders) ? meta.orders : [];
-  for (const o of meta.orders) if (o.status === 'interpreting') { o.status = 'interrupted'; o.error = 'HQ restarted before the order was interpreted'; }
-  store.touch('meta');
+  // Orders have their own collection so the Command Terminal can follow them across reloads and restarts.
+  const orders = store.get('orders'); let interrupted = 0;
+  for (const o of orders) if (o.status === 'interpreting') { o.status = 'interrupted'; o.error = 'HQ restarted before the order was interpreted'; interrupted++; }
+  if (interrupted) store.touch('orders');
 
   // ---------- live events: coalesced so a burst of writes becomes one message ----------
   let pending = { collections: new Set(), audit: [] }, flushT = null;
@@ -141,7 +140,7 @@ export function serve({ store, engine, cmd, liaison, scheduler, port = 7171 }) {
         reports: store.get('reports').slice(-6).reverse(), approvals: store.get('approvals').filter(a => a.status === 'pending'),
         running: runs.map(r => ({ ...r, callsign: (P(r.agent) || {}).callsign })),
         council: { requests: liaison.requests().slice(-5).reverse(), claims: store.reloadShared('claims') }, projects: cmd.projects(),
-        orders: meta.orders.filter(o => o.status === 'interpreting').length,
+        orders: orders.filter(o => o.status === 'interpreting').length,
       };
     },
 
@@ -241,9 +240,9 @@ export function serve({ store, engine, cmd, liaison, scheduler, port = 7171 }) {
       if (engine.halted) conflict('Operations are halted. Resume operations before giving orders.');
       const text = str(b.text, 'Order', { required: true, max: 4000 });
       const oid = store.nextId('ORD'); const o = { id: oid, text, at: Date.now(), status: 'interpreting', messageId: null, result: null, error: null };
-      meta.orders.push(o); if (meta.orders.length > 60) meta.orders.splice(0, meta.orders.length - 60); store.touch('meta');
+      orders.push(o); if (orders.length > 60) orders.splice(0, orders.length - 60); store.touch('orders');
       const before = store.get('messages').length;
-      const done = patch => { Object.assign(o, patch, { doneAt: Date.now() }); store.touch('meta'); store.emit({ type: 'order', order: orderView(o) }); };
+      const done = patch => { Object.assign(o, patch, { doneAt: Date.now() }); store.touch('orders'); store.emit({ type: 'order', order: orderView(o) }); };
       cmd.order(text).then(r => done({ status: 'done', result: { reply: r.reply, intent: r.intent, missions: r.missions || [], recon: r.recon || null, request: r.request ? r.request.id : null, report: !!r.report } }))
         .catch(e => { cmd.send('SUPREME', 'USER', 'briefing', 'Order could not be processed', e.message); done({ status: 'failed', error: e.message }); });
       // cmd.order files the order message synchronously before its first await; link it to the order
@@ -251,8 +250,8 @@ export function serve({ store, engine, cmd, liaison, scheduler, port = 7171 }) {
       store.emit({ type: 'order', order: orderView(o) });
       return { accepted: oid, order: orderView(o) };
     },
-    'GET /api/orders': (_, __, q) => meta.orders.slice(-clampInt(q.get('limit'), 1, 60, 30)).reverse().map(orderView),
-    'GET /api/orders/:id': ({ id }) => { const o = meta.orders.find(x => x.id === id); if (!o) notFound('No such order'); return orderView(o); },
+    'GET /api/orders': (_, __, q) => orders.slice(-clampInt(q.get('limit'), 1, 60, 30)).reverse().map(orderView),
+    'GET /api/orders/:id': ({ id }) => { const o = orders.find(x => x.id === id); if (!o) notFound('No such order'); return orderView(o); },
     'GET /api/messages': (_, __, q) => { let m = store.get('messages'); if (q.get('to')) m = m.filter(x => x.to === q.get('to') || x.from === q.get('to')); if (q.get('mission')) m = m.filter(x => x.mission === q.get('mission')); return m.slice(-clampInt(q.get('limit'), 1, 500, 120)).reverse(); },
 
     // ---------- intelligence ----------

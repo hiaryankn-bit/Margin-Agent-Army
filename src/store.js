@@ -10,7 +10,7 @@ export const HOME = process.env.SENTINEL_HOME || path.join(os.homedir(), '.senti
 // The shared registry belongs to neither organization: both Sentinel and the Agent Council read it.
 export const SHARED = process.env.ECOSYSTEM_HOME || path.join(os.homedir(), '.agent-ecosystem');
 
-const COLLECTIONS = ['personnel', 'departments', 'missions', 'messages', 'memory', 'proposals', 'reports', 'approvals', 'runs', 'config', 'meta'];
+const COLLECTIONS = ['personnel', 'departments', 'missions', 'messages', 'memory', 'proposals', 'reports', 'approvals', 'runs', 'orders', 'config', 'meta'];
 const SHARED_COLLECTIONS = ['projects', 'requests', 'claims', 'intel'];
 // What Sentinel may write in each shared file. Everything else on disk belongs to the other organization
 // (or is written by the liaison under its own lock) and is always taken from disk, never overwritten.
@@ -68,7 +68,7 @@ export class Store {
     for (const n of SHARED_COLLECTIONS) { const r = readShared(this.#file(n)); if (!r.ok) this.#quarantine(this.#file(n)); this.c[n] = r.value; this.#snapshot(n); }
     this.auditFile = path.join(home, 'logs', 'audit.jsonl'); this.headFile = path.join(home, 'logs', 'audit.head');
     const torn = this.#repairTornTail(); const last = this.#lastAudit(); this.lastHash = last.hash; this.auditN = last.n;
-    this.#reconcileSeq();
+    this.#migrateOrders(); this.#reconcileSeq();
     if (torn) this.audit('system', 'audit.recovered', { tornBytes: torn });
   }
   // a crash mid-append leaves a partial last line that never became an entry: set it aside, keep the chain
@@ -77,6 +77,18 @@ export class Store {
   #snapshot(n) { this.snap[n] = { arr: this.c[n], recs: new Map(this.c[n].map(r => [key(r), JSON.stringify(r)])) }; }
   #read(f, def) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { if (fs.existsSync(f)) { fs.copyFileSync(f, f + '.corrupt-' + Date.now()); } return structuredClone(def); } }
   #file(n) { return SHARED_COLLECTIONS.includes(n) ? path.join(this.shared, n + '.json') : path.join(this.dataDir, n + '.json'); }
+  // Orders used to live in meta.orders. Move them into the orders collection: orders.json is written
+  // before meta.json, and records are matched by id, so a crash between the two writes just repeats
+  // the move on the next start instead of losing or duplicating an order.
+  #migrateOrders() {
+    if (!Array.isArray(this.c.orders)) this.c.orders = [];
+    const m = this.c.meta; if (!m || !('orders' in m)) return;
+    const have = new Set(this.c.orders.map(o => o && o.id));
+    const moved = (Array.isArray(m.orders) ? m.orders : []).filter(o => o && typeof o === 'object' && o.id && !have.has(o.id));
+    this.c.orders.push(...moved); delete m.orders;
+    try { if (moved.length) writeAtomic(this.#file('orders'), this.c.orders); writeAtomic(this.#file('meta'), m); }
+    catch { if (moved.length) this.touch('orders'); this.touch('meta'); }
+  }
   // ids must never be reused, even if meta.json was lost or lagged behind the other files in a crash
   #reconcileSeq() { const m = this.c.meta; m.seq = m.seq || {}; for (const n of COLLECTIONS) if (Array.isArray(this.c[n])) for (const r of this.c[n]) { const x = /^([A-Z]+)-(\d+)$/.exec(r && r.id || ''); if (x && +x[2] > (m.seq[x[1]] || 0)) m.seq[x[1]] = +x[2]; } }
   get(n) { return this.c[n]; }

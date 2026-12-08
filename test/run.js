@@ -75,7 +75,7 @@ try {
   ok('turning a project\'s autonomy off works with the token alone', (await bare('POST', '/api/projects/demo', { autonomy: false })).autonomy === false);
   ok('turning it back on needs the browser session', (await bare('POST', '/api/projects/demo', { autonomy: true })).status === 403 && (await api('POST', '/api/projects/demo', { autonomy: true })).autonomy === true);
   ok('letting tests use localhost needs the browser session', (await bare('POST', '/api/projects/demo', { testLoopback: true })).status === 403 && (await api('POST', '/api/projects/demo', { testLoopback: true })).testLoopback === true && (await api('POST', '/api/projects/demo', { testLoopback: false })).testLoopback === false);
-  r = await api('POST', '/api/order', { text: 'Fix the failing tests in demo' }); ok('order accepted', !!r.accepted);
+  r = await api('POST', '/api/order', { text: 'Fix the failing tests in demo' }); ok('order accepted', !!r.accepted); const r0order = r.accepted;
   const m1 = await until(() => o.store.get('missions').find(m => m.status === 'complete'), 30000);
   ok('mission completed', !!m1, JSON.stringify(o.store.get('missions').map(m => [m.id, m.status, m.stage, (m.history || []).slice(-1)[0]?.note])));
   if (m1) {
@@ -94,6 +94,11 @@ try {
     ok('agent remembers the lesson', o.store.get('memory').some(x => x.owner === 'AG-FS' && x.kind === 'lesson'));
     ok('orders and reports flowed both ways', ['order', 'report', 'review'].every(k => o.store.get('messages').some(x => x.mission === m1.id && x.kind === k)));
     ok('claim released after completion', !o.store.reloadShared('claims').some(c => c.mission === m1.id));
+  }
+  {
+    const ord = await api('GET', `/api/orders/${r0order}`); const list = await api('GET', '/api/orders?limit=5'); o.store.flush();
+    const onDisk = JSON.parse(fs.readFileSync(path.join(o.store.dataDir, 'orders.json'), 'utf8')); const metaDisk = JSON.parse(fs.readFileSync(path.join(o.store.dataDir, 'meta.json'), 'utf8'));
+    ok('orders live in their own collection (orders.json, not meta.json) and the API reads them', ord.id === r0order && ord.status === 'done' && ord.missions.length >= 1 && list.list?.[0]?.id === r0order && onDisk.some(x => x.id === r0order) && !('orders' in metaDisk), JSON.stringify({ list: (list.list || []).map(x => x.id), disk: onDisk.map(x => x.id), metaKeys: Object.keys(metaDisk) }));
   }
   // permissions handed to Claude Code
   const calls = fs.readFileSync(process.env.MOCK_LOG, 'utf8').trim().split('\n').map(l => JSON.parse(l));
