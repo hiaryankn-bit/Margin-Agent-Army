@@ -6,7 +6,6 @@ Repos: Sentinel is this repo (hiaryankn-bit/Margin-Agent-Army). Margin is hiarya
 
 ## To do
 
-- [ ] Sentinel: make Agent Council runs take an agent slot from the engine's semaphore.
 - [ ] Margin: remove the unused `TUT.notesHold` and simplify how second derivatives are displayed.
 
 ## Needs Aryan's Mac (not for the daily task)
@@ -18,6 +17,7 @@ Repos: Sentinel is this repo (hiaryankn-bit/Margin-Agent-Army). Margin is hiarya
 
 ## Done
 
+- [x] 2026-12-13 Sentinel council slots: new Engine.withSlot(fn) shares the agent semaphore's FIFO queue (released in finally, halt rejects waiters); each Agent Council session now runs inside it, with halt/budget re-checked after the wait, so councils count toward maxAgents. +5 unit, +2 liaison checks (run.js 83, unit 124, pipeline 47, liaison 64 all pass); README/ARCHITECTURE updated, known gap removed.
 - [x] 2026-12-08 Sentinel orders collection: orders now live in data/orders.json (last 60) instead of meta.orders; the store moves old meta.orders on start (orders.json first, then meta.json, matched by id, so a crash can't lose or duplicate one) and ORD ids are reconciled from it; Command view refreshes on it. +5 unit checks, +1 end-to-end (run.js 83, unit 119, pipeline 47, liaison 62 all pass); ARCHITECTURE updated, known gap removed.
 - [x] 2026-12-07 Margin nested absolute values and unfinished unit conversions: bars get an open/close role before parsing (after a term, close is tried first, then open), so |2|x|| = |2·|x|| while |a|b|c| stays |a|·b·|c| and an unbalanced bar says it isn't closed; "1 m in" / "to" / "->" with nothing after is an error with a hint ("5 in" alone is still inches). test_mathx.js now 410 checks; new tests/units_test.js (22, in CI). APP_VER 2026.12.07.2.
 - [x] 2026-12-06 Sentinel launchd: deploy/com.sentinel.hq.plist template + scripts/install-mac.sh (copies PATH, XML-escapes values, private logs, plutil lint, refuses while a terminal HQ holds the lock, reloads on re-run, prints the sign-in link; --port, --no-load, --print, --uninstall). +13 unit checks with stand-in launchctl/plutil; OPERATIONS rewritten around it. Not yet run on a real Mac.
