@@ -330,8 +330,9 @@ These are Claude Code rules, not an OS boundary. The OS boundary is the sandbox,
 - **Concurrency.** A counting semaphore allows at most `maxAgents` (default 2) runs at once; others
   wait in a FIFO queue. A slot is released in `finally`, and backoff waits happen without a slot.
   At most `maxMissions` (default 2) missions are stepped at once; ready missions are sorted by
-  priority, then age. Missions whose `deps` aren't complete are skipped. Council sessions don't
-  take a slot.
+  priority, then age. Missions whose `deps` aren't complete are skipped. Agent Council sessions
+  take a slot too (`Engine.withSlot`), held for as long as the session process runs: a council
+  request waits in the same FIFO queue while every slot is busy, and a halt rejects it there.
 - **Timeouts.** Write profiles: `agentTimeoutMin` (default 25 min). Others: `officerTimeoutMin`
   (default 6 min). On timeout: SIGTERM to the process group, then SIGKILL 4 s later. Test
   commands: the project's `testTimeoutMin` (default 15 min), SIGTERM then SIGKILL 3 s later.
@@ -732,9 +733,9 @@ as `hq.error`.
 | Suite | Count (at this commit) | Covers |
 |---|---|---|
 | `test/run.js` | 83 | End to end through the HQ API: orders, missions, merges and rollbacks, sign-in and sessions, HQ security, agent session rules, reconnaissance, council claims, halt, audit chain |
-| `test/unit.js` | 119 | Store, locks and shared-file merging, audit chain, memory, engine (semaphore, retries, timeouts, env, permissions), workspace, profiles, sandbox profiles and wrapping, `scripts/install-mac.sh` (with stand-ins for `uname`, `id`, `launchctl` and `plutil`), the single-instance lock |
+| `test/unit.js` | 124 | Store, locks and shared-file merging, audit chain, memory, engine (semaphore, `withSlot`, retries, timeouts, env, permissions), workspace, profiles, sandbox profiles and wrapping, `scripts/install-mac.sh` (with stand-ins for `uname`, `id`, `launchctl` and `plutil`), the single-instance lock |
 | `test/pipeline.js` | 47 | Research missions, dependencies, baseline-red missions, risk triggers, protected paths, briefing, strategic review, commit watching, cancel and retry, merge failures, restart recovery |
-| `test/liaison.test.js` | 62 | Council sessions in read-only worktrees, the signed inbox, joint missions and approvals, reviews, disagreements, claims, halt and budget |
+| `test/liaison.test.js` | 64 | Council sessions in read-only worktrees and agent slots, the signed inbox, joint missions and approvals, reviews, disagreements, claims, halt and budget |
 
 `npm test` runs the first three; `node test/liaison.test.js` runs the last. Helpers:
 `test/mock-claude.js` and `test/mock-council.js` (stand-ins for `claude`),
@@ -748,7 +749,6 @@ Each is behaviour in the code today:
 - **Not yet run for real.** Nothing has run against the real Claude Code CLI, the real
   `agentic-council` plugin or a real `sandbox-exec`. The Claude Code flags, council commands and
   sandbox profiles are tested only against stand-ins.
-- Agent Council sessions don't take an agent slot, so they don't count toward `maxAgents`.
 - A council request left `running` by a restart stays `running` in `requests.json`. Its mission
   continues after `councilWaitMin`, but a new request on a similar topic for that project is
   treated as a duplicate of the stale one and never runs.

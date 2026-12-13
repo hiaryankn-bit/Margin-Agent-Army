@@ -158,6 +158,23 @@ try {
     threw = null; try { await e.run(O, '[[nojson]] decide', { expectJson: '{"x":1}', timeoutMs: 5000 }); } catch (x) { threw = x; }
     ok('a missing JSON answer is retried once', threw && threw.code === 'nojson' && s.get('runs').filter(r => r.error === 'The agent did not return the required JSON').length === 2);
     ok('slots are released after failures too', e.stats().inUse === 0);
+    // withSlot (used by Agent Council sessions) shares the same slots and FIFO queue as agent runs
+    {
+      s.get('config').maxAgents = 1; let release; const held = e.withSlot(() => new Promise(r => { release = r; }).then(() => 'council done'));
+      await sleep(20); const queuedRun = e.run(O, 'after the council', { purpose: 'ws-after', timeoutMs: 20000 }); await sleep(300);
+      ok('withSlot: a held slot counts toward maxAgents and agent runs queue behind it', e.stats().inUse === 1 && e.stats().queued === 1 && !s.get('runs').some(r => r.purpose === 'ws-after'), JSON.stringify(e.stats()));
+      release(); const [v] = await Promise.all([held, queuedRun]);
+      ok('withSlot: returns fn\'s value and hands the slot to the next in line', v === 'council done' && s.get('runs').some(r => r.purpose === 'ws-after' && r.status === 'done') && e.stats().inUse === 0, JSON.stringify(e.stats()));
+      let wErr = null; try { await e.withSlot(async () => { throw new Error('boom'); }); } catch (x) { wErr = x.message; }
+      ok('withSlot: the slot is released when fn throws', wErr === 'boom' && e.stats().inUse === 0 && e.stats().queued === 0);
+      const blocker = e.run(O, '[[sleep:20]] blocker', { timeoutMs: 60000 }).catch(x => x.code); await sleep(300);
+      let ran = false; const waiting = e.withSlot(() => { ran = true; }).catch(x => x.code); await sleep(100);
+      e.halt('test'); const wc = await Promise.all([blocker, waiting]);
+      ok('withSlot: halt rejects a waiting caller without running it', wc[1] === 'halted' && !ran && e.stats().inUse === 0 && e.stats().queued === 0, JSON.stringify(wc) + JSON.stringify(e.stats()));
+      let hc = null; try { await e.withSlot(() => { ran = true; }); } catch (x) { hc = x.code; }
+      ok('withSlot: refused while halted', hc === 'halted' && !ran);
+      e.resume('test'); s.get('config').maxAgents = 2;
+    }
     const spend0 = e.spentToday(); threw = null; const t0 = Date.now(); try { await e.run(O, '[[sleep:30]] slow', { timeoutMs: 400 }); } catch (x) { threw = x; }
     const killed = s.get('runs').filter(r => r.timedOut);
     ok('a run that times out is killed, retried as transient, and errors with code timeout', threw && threw.code === 'timeout' && killed.length === 3 && Date.now() - t0 < 15000, `${threw && threw.code} ${killed.length} ${Date.now() - t0}`);

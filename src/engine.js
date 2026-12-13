@@ -49,6 +49,13 @@ export class Engine {
   async #slot() { if (this.inUse < this.cfg().maxAgents && !this.queue.length) { this.inUse++; return; } await new Promise((resolve, reject) => this.queue.push({ resolve, reject })); }
   #release() { this.inUse = Math.max(0, this.inUse - 1); this.#drain(); }
   #drain() { while (this.queue.length && this.inUse < this.cfg().maxAgents) { this.inUse++; this.queue.shift().resolve(); } }
+  // The same slots for work that isn't an engine run (Agent Council sessions): wait in the same FIFO
+  // queue, run fn, and always give the slot back. A halt rejects the wait with code 'halted'.
+  async withSlot(fn) {
+    if (this.halted) throw err('Organization halted', 'halted');
+    await this.#slot();
+    try { if (this.halted) throw err('Organization halted', 'halted'); return await fn(); } finally { this.#release(); }
+  }
   stats() { return { inUse: this.inUse, queued: this.queue.length, active: this.active.size }; }
 
   systemPrompt(agent, extra = '') {

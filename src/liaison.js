@@ -183,25 +183,29 @@ export class Liaison {
     // inside it (it can't nest).
     const sandboxed = sandboxStatus().on;
     const args = ['-p', prompt, '--output-format', 'json', '--permission-mode', 'dontAsk', '--max-turns', '120', '--no-session-persistence', ...(sandboxed ? ['--settings', '{"sandbox":{"enabled":false}}'] : []), '--allowedTools', ...COUNCIL_TOOLS, '--disallowedTools', ...COUNCIL_DENY];
-    this.#gate(); // re-checked right before spawning
     const env = { ...agentEnv(this.engine.cfg().agentEnv || []), SENTINEL_REQUEST_ID: id };
     const w = sandboxed ? wrap(this.engine.cfg().bin, args, agentProfile({ cwd, env })) : { bin: this.engine.cfg().bin, args, sandboxed: false };
     if (w.sandboxed) env.DISABLE_AUTOUPDATER = '1';
-    this.#hist(id, 'sentinel', 'Council session started', { status: 'running', startedAt: Date.now(), workspace: cwd, sandboxed: w.sandboxed });
     const runKey = `council-${id}`;
-    const out = await new Promise(res => {
-      let s = '', e = '', ch, finished = false, t = null;
-      const done = v => { if (finished) return; finished = true; clearTimeout(t); this.engine.active.delete(runKey); res(v); };
-      // its own process group, registered with the engine so halt() kills it and everything it spawned;
-      // it gets the same allow-listed environment as every agent
-      try { ch = spawn(w.bin, w.args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32', env }); } catch (err) { return res({ code: -1, s: '', e: err.message }); }
-      this.engine.active.set(runKey, ch);
-      t = setTimeout(() => { try { process.kill(-ch.pid, 'SIGTERM'); } catch { try { ch.kill('SIGTERM'); } catch { } } }, (this.store.get('config').councilTimeoutMin || 60) * 60e3);
-      ch.stdout.setEncoding('utf8'); ch.stderr.setEncoding('utf8');
-      ch.stdout.on('data', b => { s += b; if (s.length > 4e6) s = s.slice(-2e6); });
-      ch.stderr.on('data', b => { e += b; if (e.length > 2e4) e = e.slice(-1e4); }); // drained, only the tail kept
-      ch.on('error', err => done({ code: -1, s, e: e + err.message }));
-      ch.on('exit', code => setTimeout(() => done({ code, s, e }), 3000)); ch.on('close', code => done({ code, s, e }));
+    // A council session takes one of the engine's agent slots (maxAgents) for as long as it runs, so it
+    // waits behind running agents and agents wait behind it. The slot is given back when the process ends.
+    const out = await this.engine.withSlot(() => {
+      this.#gate(); // re-checked right before spawning (the wait for a slot can be long)
+      this.#hist(id, 'sentinel', 'Council session started', { status: 'running', startedAt: Date.now(), workspace: cwd, sandboxed: w.sandboxed });
+      return new Promise(res => {
+        let s = '', e = '', ch, finished = false, t = null;
+        const done = v => { if (finished) return; finished = true; clearTimeout(t); this.engine.active.delete(runKey); res(v); };
+        // its own process group, registered with the engine so halt() kills it and everything it spawned;
+        // it gets the same allow-listed environment as every agent
+        try { ch = spawn(w.bin, w.args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32', env }); } catch (err) { return res({ code: -1, s: '', e: err.message }); }
+        this.engine.active.set(runKey, ch);
+        t = setTimeout(() => { try { process.kill(-ch.pid, 'SIGTERM'); } catch { try { ch.kill('SIGTERM'); } catch { } } }, (this.store.get('config').councilTimeoutMin || 60) * 60e3);
+        ch.stdout.setEncoding('utf8'); ch.stderr.setEncoding('utf8');
+        ch.stdout.on('data', b => { s += b; if (s.length > 4e6) s = s.slice(-2e6); });
+        ch.stderr.on('data', b => { e += b; if (e.length > 2e4) e = e.slice(-1e4); }); // drained, only the tail kept
+        ch.on('error', err => done({ code: -1, s, e: e + err.message }));
+        ch.on('exit', code => setTimeout(() => done({ code, s, e }), 3000)); ch.on('close', code => done({ code, s, e }));
+      });
     });
     let d = {}; try { d = JSON.parse(out.s.trim().split('\n').filter(Boolean).pop()); } catch { }
     const cost = d.total_cost_usd || 0; const meta = this.store.get('meta'); meta.spend = meta.spend || {}; const day = new Date().toISOString().slice(0, 10); meta.spend[day] = (meta.spend[day] || 0) + cost; this.store.touch('meta');

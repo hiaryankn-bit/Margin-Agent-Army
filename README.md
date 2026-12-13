@@ -412,7 +412,7 @@ Set in HQ → **Settings**:
 | Missions started automatically per day | 2 | Cap for assisted/full |
 | Scheduled operations | on | Daily reconnaissance and briefing, weekly research and review, commit watching |
 | Daily budget (USD) | 10 | New agent runs and council sessions stop when today's spend reaches it. 0 means no limit. |
-| Agents running at once | 2 | Claude Code sessions in parallel (council sessions are not counted) |
+| Agents running at once | 2 | Claude Code sessions in parallel, Agent Council sessions included |
 | Missions in progress at once | 2 | |
 | Engineer time limit per task | 25 min | Read-only officers get 6 minutes |
 
@@ -486,8 +486,9 @@ Honest limits:
 - This is **file-based, not live**. Each side reads the other's files on its own schedule.
 - The council commands and session layout Sentinel uses were written from the plugin's source
   (v1.4.0) and are tested against a mock (`test/mock-council.js`), not the real plugin.
-- A council session doesn't take one of the "agents running at once" slots. It is stopped by an
-  emergency halt and checked against the budget; its cost is added when it finishes.
+- A council session takes one of the "agents running at once" slots while it runs, so it waits its
+  turn when every slot is busy. It is stopped by an emergency halt and checked against the budget;
+  its cost is added when it finishes.
 
 ## Safety model
 

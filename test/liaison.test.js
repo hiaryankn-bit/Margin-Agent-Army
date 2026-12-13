@@ -214,13 +214,27 @@ if (role === 'sentinel') {
   ok('every Sentinel record was evaluated (decision saved under the lock)', all.filter(r => /^loadtest-s/.test(r.topic)).every(r => r.status === 'declined' && r.decision && r.decision.reason === 'load test'));
   ok('lock released', !fs.existsSync(path.join(ECO, 'requests.json.lock')));
 
+  // ---- a council session takes one of the engine's agent slots ----
+  {
+    const cfg = o.store.get('config'); const prevMax = cfg.maxAgents; cfg.maxAgents = 1;
+    await until(() => o.engine.stats().inUse === 0, 10000);
+    let release; const held = o.engine.withSlot(() => new Promise(r => { release = r; }));
+    const rs = await L.requestCouncil({ topic: 'Slot test: should beta log its helper calls', project: 'beta', mode: 'quick' });
+    await new Promise(r => setTimeout(r, 800));
+    ok('a council request waits while every agent slot is taken', req(rs.id).status === 'sent' && o.engine.stats().queued === 1 && !councilCalls().some(c => /Slot test/.test(c.idea)), { status: req(rs.id).status, stats: o.engine.stats() });
+    release(); await held;
+    const as = await until(() => { const r = req(rs.id); return r && ['answered', 'failed'].includes(r.status) && r; });
+    ok('it starts once the slot frees, and gives the slot back when it ends', as && as.status === 'answered' && councilCalls().some(c => /Slot test/.test(c.idea)) && o.engine.stats().inUse === 0, { status: as && as.status, error: as && as.error, stats: o.engine.stats() });
+    cfg.maxAgents = prevMax;
+  }
+
   // ---- halt stops a running council session ----
   process.env.MOCK_COUNCIL_DELAY = '8000';
   const rh = await L.requestCouncil({ topic: 'Long council deliberation on beta storage', project: 'beta', mode: 'deep' });
   await until(() => o.engine.active.has(`council-${rh.id}`), 5000);
-  ok('council session registered with the engine', o.engine.active.has(`council-${rh.id}`));
+  ok('council session registered with the engine and holding an agent slot', o.engine.active.has(`council-${rh.id}`) && o.engine.stats().inUse >= 1, o.engine.stats());
   await api('POST', '/api/halt'); const ah = await until(() => { const r = req(rh.id); return r && r.status === 'failed' && r; }, 6000); delete process.env.MOCK_COUNCIL_DELAY;
-  ok('halt kills the council session', ah && /halt/i.test(ah.error), ah && ah.error);
+  ok('halt kills the council session and its slot is released', ah && /halt/i.test(ah.error) && o.engine.stats().inUse === 0, { error: ah && ah.error, stats: o.engine.stats() });
   const rq = await L.requestCouncil({ topic: 'Anything while halted', project: 'beta', mode: 'quick' }); const aq = await until(() => { const r = req(rq.id); return r && r.status === 'failed' && r; });
   ok('no council session starts while halted', aq && /halted/i.test(aq.error) && !councilCalls().some(c => /Anything while halted/.test(c.idea)));
   await api('POST', '/api/resume');
