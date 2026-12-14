@@ -6,7 +6,6 @@ Repos: Sentinel is this repo (hiaryankn-bit/Margin-Agent-Army). Margin is hiarya
 
 ## To do
 
-- [ ] Margin: remove the unused `TUT.notesHold` and simplify how second derivatives are displayed.
 
 ## Needs Aryan's Mac (not for the daily task)
 
@@ -17,6 +16,7 @@ Repos: Sentinel is this repo (hiaryankn-bit/Margin-Agent-Army). Margin is hiarya
 
 ## Done
 
+- [x] 2026-12-14 Margin second derivatives: d²/dx² f (also d^2/dx^2, \frac{d^2}{dx^2}, d/dx d/dx — previously misread as products of a variable d) shows as d²/dx²[f] with step checks; "d/dx of last step" after d/dx f writes d²/dx² f; derivatives are tidied (one rational coefficient × integer powers, factors merge/cancel, like terms add: −1/(4x√x) not −(2·1/(2√x))/(2√x)²), with a fallback if a tidy ever evaluates differently; unused TUT.notesHold removed. test_mathx.js 410 → 2190 checks; all suites, build and browser smoke test pass. APP_VER 2026.12.14.1.
 - [x] 2026-12-13 Sentinel council slots: new Engine.withSlot(fn) shares the agent semaphore's FIFO queue (released in finally, halt rejects waiters); each Agent Council session now runs inside it, with halt/budget re-checked after the wait, so councils count toward maxAgents. +5 unit, +2 liaison checks (run.js 83, unit 124, pipeline 47, liaison 64 all pass); README/ARCHITECTURE updated, known gap removed.
 - [x] 2026-12-08 Sentinel orders collection: orders now live in data/orders.json (last 60) instead of meta.orders; the store moves old meta.orders on start (orders.json first, then meta.json, matched by id, so a crash can't lose or duplicate one) and ORD ids are reconciled from it; Command view refreshes on it. +5 unit checks, +1 end-to-end (run.js 83, unit 119, pipeline 47, liaison 62 all pass); ARCHITECTURE updated, known gap removed.
 - [x] 2026-12-07 Margin nested absolute values and unfinished unit conversions: bars get an open/close role before parsing (after a term, close is tried first, then open), so |2|x|| = |2·|x|| while |a|b|c| stays |a|·b·|c| and an unbalanced bar says it isn't closed; "1 m in" / "to" / "->" with nothing after is an error with a hint ("5 in" alone is still inches). test_mathx.js now 410 checks; new tests/units_test.js (22, in CI). APP_VER 2026.12.07.2.
